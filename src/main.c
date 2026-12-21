@@ -431,6 +431,7 @@ static bool process_frames(uint32_t now)
             }
             welcomed = true;
             login_active = false;
+            hs_start_ms = now;              /* now waiting for the catalog */
             /* a server that answered: remember it (RAM copy now, quick;
              * archived when the program exits) */
             save_remember(&save, conn_host, conn_port, name_field);
@@ -524,6 +525,9 @@ static void update_handshake(uint32_t now)
     if (!process_frames(now))
         return;
     if (login_active && !welcomed) {
+        /* the WELCOME timeout starts over once sign-in ends; signing in on
+         * another device takes far longer than WELCOME_TIMEOUT_MS */
+        hs_start_ms = now;
         update_login(now);
         return;
     }
@@ -560,7 +564,8 @@ static void update_handshake(uint32_t now)
         detail = welcomed ? "Loading shipyard..." : "Waiting for WELCOME...";
         if ((uint32_t)(now - hs_start_ms) > WELCOME_TIMEOUT_MS) {
             end_session(true);
-            go_notice("NO ANSWER", "Server did not send WELCOME", NULL);
+            go_notice("NO ANSWER", welcomed ? "Server did not send the catalog"
+                                            : "Server did not send WELCOME", NULL);
             return;
         }
         break;
