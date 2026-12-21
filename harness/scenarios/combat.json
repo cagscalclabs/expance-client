@@ -1,0 +1,335 @@
+{
+  "description": "Protocol 1.3 end to end: connect, shipyard (credits, cycle the four templates, edit a slot), wrap back to the Patrol (laser + rockets) and launch it, target the training drone, speed ladder, lasers (3rd person, cockpit), rockets, kill, sector chart, galaxy grid, power screen (no asset pack: the server's default art)",
+  "network": true,
+  "gif_frame_ms": 150,
+  "keymap": "title: 1 connect. servers: up/down, enter. connect: enter. shipyard: up/down row, left/right change, del clear, enter launch. flight: arrows pitch/yaw, 4/6 roll, +/- speed, window warp, 2nd fire, mode weapon group, alpha target, zoom camera, del all stop, graph map, trace power, clear leave",
+  "steps": [
+    {
+      "seconds": 2
+    },
+    {
+      "screenshot": "title"
+    },
+    {
+      "tap": [
+        "1"
+      ]
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "servers",
+      "ms": 800
+    },
+    {
+      "comment": "SERVERS: a fresh calculator has no EXPSAVE, so only '+ New server' (the test build prefills 10.0.2.2:7470)"
+    },
+    {
+      "tap": [
+        "enter"
+      ]
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "connect",
+      "ms": 800
+    },
+    {
+      "tap": [
+        "enter"
+      ]
+    },
+    {
+      "comment": "lwIP + DHCP + TCP + HELLO/WELCOME + catalog"
+    },
+    {
+      "record": 540,
+      "every": 90,
+      "label": "handshake"
+    },
+    {
+      "screenshot": "shipyard",
+      "ms": 1500
+    },
+    {
+      "tap": [
+        "right"
+      ]
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "shipyard-template-lancer",
+      "ms": 1200
+    },
+    {
+      "tap": [
+        "right"
+      ]
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "shipyard-template-courier",
+      "ms": 1200
+    },
+    {
+      "tap": [
+        "right"
+      ]
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "shipyard-template-warden",
+      "ms": 1200
+    },
+    {
+      "tap": [
+        "right"
+      ]
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "shipyard-template-patrol",
+      "ms": 1200
+    },
+    {
+      "tap": [
+        "down",
+        "down",
+        "down"
+      ]
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "shipyard-slot",
+      "ms": 1000
+    },
+    {
+      "tap": [
+        "right"
+      ]
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "shipyard-edit",
+      "ms": 1200
+    },
+    {
+      "tap": [
+        "left"
+      ]
+    },
+    {
+      "tap": [
+        "up",
+        "up",
+        "up"
+      ]
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "tap": [
+        "enter"
+      ]
+    },
+    {
+      "record": 120,
+      "every": 30,
+      "label": "launch"
+    },
+    {
+      "tap": [
+        "alpha"
+      ]
+    },
+    {
+      "record": 60,
+      "every": 30,
+      "label": "target"
+    },
+    {
+      "comment": "training drone spawns just off the nose"
+    },
+    {
+      "tap": [
+        "add",
+        "add",
+        "add"
+      ],
+      "hold": 10,
+      "gap": 14
+    },
+    {
+      "record": 20,
+      "every": 10,
+      "label": "throttle"
+    },
+    {
+      "comment": "nudge the nose toward the drone (open loop: the drone manoeuvres, so laser hits depend on where it ends up; the mounts swivel up to 12 deg onto the selected target)"
+    },
+    {
+      "hold": [
+        "right"
+      ],
+      "frames": 10,
+      "record_every": 5,
+      "label": "aim"
+    },
+    {
+      "hold": [
+        "up"
+      ],
+      "frames": 7,
+      "record_every": 7,
+      "label": "aim"
+    },
+    {
+      "record": 120,
+      "every": 15,
+      "label": "approach"
+    },
+    {
+      "hold": [
+        "2nd"
+      ],
+      "frames": 120,
+      "record_every": 10,
+      "label": "laser"
+    },
+    {
+      "tap": [
+        "zoom"
+      ]
+    },
+    {
+      "record": 30,
+      "every": 15,
+      "label": "cockpit"
+    },
+    {
+      "hold": [
+        "2nd"
+      ],
+      "frames": 90,
+      "record_every": 10,
+      "label": "cockpit-laser"
+    },
+    {
+      "tap": [
+        "mode"
+      ]
+    },
+    {
+      "hold": [
+        "2nd"
+      ],
+      "frames": 60,
+      "record_every": 10,
+      "label": "cockpit-rocket"
+    },
+    {
+      "record": 60,
+      "every": 10,
+      "label": "cockpit-rocket"
+    },
+    {
+      "tap": [
+        "zoom"
+      ]
+    },
+    {
+      "hold": [
+        "2nd"
+      ],
+      "frames": 60,
+      "record_every": 10,
+      "label": "rocket-3p"
+    },
+    {
+      "record": 150,
+      "every": 10,
+      "label": "rocket-3p"
+    },
+    {
+      "comment": "rocket barrage to finish the drone"
+    },
+    {
+      "hold": [
+        "2nd"
+      ],
+      "frames": 150,
+      "record_every": 10,
+      "label": "finish"
+    },
+    {
+      "record": 150,
+      "every": 15,
+      "label": "after"
+    },
+    {
+      "tap": [
+        "graph"
+      ]
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "sector-chart",
+      "ms": 1500
+    },
+    {
+      "tap": [
+        "mode"
+      ]
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "galaxy-map",
+      "ms": 1500
+    },
+    {
+      "tap": [
+        "trace"
+      ]
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "power",
+      "ms": 1500
+    },
+    {
+      "tap": [
+        "trace"
+      ]
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "back",
+      "ms": 800
+    }
+  ],
+  "assets": false
+}

@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Decode the client's encoder output (proto_check --enc) with the server's
+protocol module and compare against the expected messages."""
+import os
+import sys
+from pathlib import Path
+
+SERVER = Path(os.environ.get("EXPANCE_SERVER_DIR", Path.home() / "Repositories/expance-server"))
+sys.path.insert(0, str(SERVER))
+
+from expance_server import protocol as P  # noqa: E402
+
+DESIGN = P.WireDesign(1, ((1, 2), (3, 4), (5, 6), (7, 8), (9,), (11,)))
+MODEL = P.WireModel(((60, 0, 0), (-30, 40, 0), (-30, -40, 0)),
+                    ((0, 1, 0, 0), (0, 2, 255, 8)))
+_w = P.Writer()
+MODEL.write(_w)
+VALUE = bytes(_w.buf)
+EXPECT = [P.Hello(P.PROTO_MAJOR, P.PROTO_MINOR, "Kai"), P.Ping(0xBEEF), P.Input(7, 0x0121),
+          P.Scan(), P.ActionMsg(3), P.ViewAck(0x1234), P.DesignMsg(1, DESIGN),
+          P.PowerSet(P.System.SHIELDS, 4), P.Course(129, 127, 0xFF), P.Course(3, 250, 2),
+          P.Trade(1, 12), P.Trade(1, -300),
+          P.AssetManifest([(0, 1), (7, 4), (0, 2)]), P.Asset(0, 20, 0, VALUE),
+          P.Asset(0, P.MAX_ASSET_LEN, P.MAX_FRAME - 1 - P.ASSET_CHUNK_HDR, b"\x05\x06\xff"),
+          P.Bye()]
+
+got = [P.decode(t, p) for t, p in P.FrameDecoder().feed(sys.stdin.buffer.read())]
+bad = [(e, g) for e, g in zip(EXPECT, got) if e != g]
+if len(got) != len(EXPECT) or bad:
+    for e, g in bad:
+        print(f"expected {e}\n     got {g}")
+    print(f"encoders: {len(got)} frames, {len(bad)} mismatched (want {len(EXPECT)})")
+    sys.exit(1)
+print(f"encoders: {len(got)} frames match the server decoder")

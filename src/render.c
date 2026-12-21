@@ -1,0 +1,2198 @@
+#include "render.h"
+#include "assets.h"
+#include "game.h"
+#include "input.h"
+#include "net.h"
+#include "proto.h"
+#include "shipyard.h"
+#include "sprites.h"
+#include "util.h"
+
+#include <math.h>
+#include <string.h>
+
+#include <graphx.h>
+
+#define STR_(x) #x
+#define XSTR(x) STR_(x)
+
+/* ---- palette -------------------------------------------------------- */
+enum {
+    C_SPACE = 0,
+    C_WHITE,
+    C_DIM,
+    C_GREY,
+    C_YELLOW,
+    C_ORANGE,
+    C_RED,
+    C_GREEN,
+    C_CYAN,
+    C_BLUE,
+    C_PURPLE,
+    C_PANEL,
+    C_DKRED,
+    C_DKGREEN,
+    C_BROWN,
+    C_PINK,
+    C_DKBLUE,
+    C_DKCYAN,
+    C_LTBLUE,
+    C_DKPURPLE,
+    C_COUNT,
+    C_TRANSPARENT = 255,
+};
+
+static const uint8_t palette_rgb[C_COUNT][3] = {
+    {0, 0, 10},      /* SPACE */
+    {255, 255, 255}, /* WHITE */
+    {70, 74, 96},    /* DIM */
+    {150, 156, 176}, /* GREY */
+    {255, 224, 72},  /* YELLOW */
+    {255, 140, 24},  /* ORANGE */
+    {240, 48, 48},   /* RED */
+    {72, 224, 104},  /* GREEN */
+    {96, 208, 255},  /* CYAN */
+    {48, 96, 220},   /* BLUE */
+    {150, 72, 220},  /* PURPLE */
+    {12, 20, 48},    /* PANEL */
+    {110, 16, 24},   /* DKRED */
+    {24, 96, 48},    /* DKGREEN */
+    {140, 96, 56},   /* BROWN */
+    {230, 96, 200},  /* PINK */
+    {16, 36, 88},    /* DKBLUE */
+    {24, 96, 128},   /* DKCYAN */
+    {150, 200, 255}, /* LTBLUE */
+    {60, 24, 96},    /* DKPURPLE */
+};
+
+/* VIEW_W x VIEW_H (proto.h) is the server-rendered viewport; HUD below. */
+#define VIEW_CX  (VIEW_W / 2)
+#define VIEW_CY  (VIEW_H / 2)
+#define HUD_Y    VIEW_H
+
+/* ---- starfield ------------------------------------------------------ */
+#define NSTARS 56
+typedef struct {
+    uint16_t x;
+    uint8_t  y;
+    uint8_t  layer; /* 0 far .. 2 near */
+} star_t;
+
+static star_t stars[NSTARS];
+static uint16_t stars_seed;
+static bool stars_valid;
+
+
+static void stars_build(uint16_t seed)
+{
+    rng16_t r;
+    uint8_t i;
+    rng16_seed(&r, seed);
+    for (i = 0; i < NSTARS; i++) {
+        stars[i].x = (uint16_t)(rng16_next(&r) % 320u);
+        stars[i].y = (uint8_t)(rng16_next(&r) % VIEW_H);
+        stars[i].layer = (uint8_t)(rng16_next(&r) % 3u);
+    }
+    stars_seed = seed;
+    stars_valid = true;
+}
+
+static void draw_starfield(uint16_t seed, int16_t cx, int16_t cy, uint8_t h)
+{
+    static const uint8_t layer_color[3] = {C_DIM, C_GREY, C_WHITE};
+    uint8_t i;
+
+    if (!stars_valid || seed != stars_seed)
+        stars_build(seed);
+    for (i = 0; i < NSTARS; i++) {
+        const star_t *s = &stars[i];
+        /* Parallax: far layers scroll slower than the 1:8 world scale. */
+        uint8_t shift = (uint8_t)(6 - s->layer);
+        int24_t x = ((int24_t)s->x - (cx >> shift)) % 320;
+        int24_t y = ((int24_t)s->y - (cy >> shift)) % (int24_t)h;
+        if (x < 0) x += 320;
+        if (y < 0) y += h;
+        gfx_SetColor(layer_color[s->layer]);
+        gfx_SetPixel((uint24_t)x, (uint8_t)y);
+        if (s->layer == 2 && (i & 3) == 0 && x < 319)
+            gfx_SetPixel((uint24_t)x + 1, (uint8_t)y);
+    }
+}
+
+/* ---- text helpers --------------------------------------------------- */
+
+static void text(const char *s, int x, int y, uint8_t color)
+{
+    gfx_SetTextFGColor(color);
+    gfx_PrintStringXY(s, x, y);
+}
+
+static void text_center(const char *s, int y, uint8_t color)
+{
+    text(s, (int)(160 - gfx_GetStringWidth(s) / 2), y, color);
+}
+
+/* Centered text word-wrapped to the 40-column screen width; returns the
+ * number of rows drawn. Text is drawn unclipped (graphx default), so a
+ * string wider than the screen would start at a negative x and smear across
+ * rows; server-supplied text (REJECT reason, up to PROTO_TEXT_MAX chars)
+ * must go through here. */
+#define TEXT_COLS 40
+static uint8_t text_center_wrap(const char *s, int y, uint8_t color, uint8_t max_rows)
+{
+    char line[TEXT_COLS + 1];
+    size_t len = strlen(s);
+    uint8_t rows = 0;
+
+    while (len && rows < max_rows) {
+        size_t n = len > TEXT_COLS ? TEXT_COLS : len;
+        if (len > TEXT_COLS) {
+            size_t cut = n;
+            while (cut > TEXT_COLS / 2 && s[cut] != ' ')
+                cut--;
+            if (s[cut] == ' ')
+                n = cut;
+        }
+        memcpy(line, s, n);
+        line[n] = '\0';
+        text_center(line, y + rows * 10, color);
+        rows++;
+        s += n;
+        len -= n;
+        while (len && *s == ' ') {
+            s++;
+            len--;
+        }
+    }
+    return rows;
+}
+
+/* Left-aligned text word-wrapped to cols columns (8 px font). */
+static uint8_t text_wrap(const char *s, int x, int y, uint8_t cols, uint8_t color,
+                         uint8_t max_rows)
+{
+    char line[TEXT_COLS + 1];
+    size_t len = strlen(s);
+    uint8_t rows = 0;
+
+    if (cols > TEXT_COLS)
+        cols = TEXT_COLS;
+    while (len && rows < max_rows) {
+        size_t n = len > cols ? cols : len;
+        if (len > cols) {
+            size_t cut = n;
+            while (cut > cols / 2 && s[cut] != ' ')
+                cut--;
+            if (s[cut] == ' ')
+                n = cut;
+        }
+        memcpy(line, s, n);
+        line[n] = '\0';
+        text(line, x, y + rows * 10, color);
+        rows++;
+        s += n;
+        len -= n;
+        while (len && *s == ' ') {
+            s++;
+            len--;
+        }
+    }
+    return rows;
+}
+
+/* The flight HUD (y >= HUD_Y) is redrawn only when what it shows changes:
+ * each of the two screen buffers remembers the signature of the HUD it
+ * holds. Any other screen invalidates both. */
+static uint32_t hud_sig[2];
+static uint8_t draw_buf;            /* which buffer is being drawn (0/1) */
+
+static void frame_begin(void)
+{
+    gfx_SetTextScale(1, 1);
+    gfx_FillScreen(C_SPACE);
+    hud_sig[0] = hud_sig[1] = 0;
+}
+
+static void frame_end(void)
+{
+    gfx_SwapDraw();
+    draw_buf ^= 1;
+}
+
+void render_init(void)
+{
+    uint8_t i;
+    _Static_assert(C_COUNT == 20, "sprite palette starts at 20");
+    gfx_Begin();
+    unsigned k;
+    for (i = 0; i < C_COUNT; i++)
+        gfx_palette[i] = gfx_RGBTo1555(palette_rgb[i][0], palette_rgb[i][1],
+                                       palette_rgb[i][2]);
+    /* sprite colours (PROTOCOL.md VIEW): a 6x6x6 cube, then 20 greys */
+    for (k = 0; k < 216; k++)
+        gfx_palette[C_COUNT + k] = gfx_RGBTo1555((uint8_t)(51 * (k / 36)),
+                                                 (uint8_t)(51 * (k / 6 % 6)),
+                                                 (uint8_t)(51 * (k % 6)));
+    for (k = 0; k < 20; k++)
+        gfx_palette[236 + k] = gfx_RGBTo1555((uint8_t)(12 + 12 * k), (uint8_t)(12 + 12 * k),
+                                             (uint8_t)(12 + 12 * k));
+    gfx_SetDrawBuffer();
+    gfx_SetTextBGColor(C_TRANSPARENT);
+    gfx_SetTextTransparentColor(C_TRANSPARENT);
+    gfx_SetMonospaceFont(8);
+    gfx_FillScreen(C_SPACE);
+    gfx_SwapDraw();
+}
+
+void render_end(void)
+{
+    gfx_End();
+}
+
+/* ---- vector shapes -------------------------------------------------- */
+
+/* Local coordinates, nose along +x. */
+static const int8_t shape_dart[] = {11, 0, -7, -7, -3, 0, -7, 7};
+static const int8_t shape_vex[] = {9, -2, 2, -9, -7, -6, -3, 0, -7, 6, 2, 9, 9, 2, 3, 0};
+static const int8_t shape_hauler[] = {8, -3, 8, 3, 4, 5, -8, 5, -8, -5, 4, -5};
+
+static int16_t pts_x[8], pts_y[8];
+
+static uint8_t transform(const int8_t *shape, uint8_t n, int sx, int sy, uint8_t h)
+{
+    int16_t c = icos8(h), s = isin8(h);
+    uint8_t i;
+    for (i = 0; i < n; i++) {
+        int16_t lx = shape[i * 2], ly = shape[i * 2 + 1];
+        pts_x[i] = (int16_t)(sx + ((lx * c - ly * s) >> 7));
+        pts_y[i] = (int16_t)(sy + ((lx * s + ly * c) >> 7));
+    }
+    return n;
+}
+
+static void outline(uint8_t n, uint8_t color)
+{
+    uint8_t i;
+    gfx_SetColor(color);
+    for (i = 0; i < n; i++) {
+        uint8_t j = (uint8_t)((i + 1) % n);
+        gfx_Line(pts_x[i], pts_y[i], pts_x[j], pts_y[j]);
+    }
+}
+
+/* Triangle fan from point 0 (fine for the star-shaped hulls used here). */
+static void fill_fan(uint8_t n, uint8_t color)
+{
+    uint8_t i;
+    gfx_SetColor(color);
+    for (i = 1; i + 1 < n; i++)
+        gfx_FillTriangle(pts_x[0], pts_y[0], pts_x[i], pts_y[i],
+                         pts_x[i + 1], pts_y[i + 1]);
+}
+
+static void draw_ship(uint8_t kind, int x, int y, uint8_t heading, bool self,
+                      bool thrust, uint32_t now)
+{
+    uint8_t n;
+    switch (kind) {
+    case 1: /* player dart */
+        if (thrust && (now & 64)) {
+            /* engine plume behind the dart */
+            int16_t c = icos8(heading), s = isin8(heading);
+            gfx_SetColor(C_ORANGE);
+            gfx_FillCircle(x - ((c * 7) >> 7), y - ((s * 7) >> 7), 2);
+        }
+        n = transform(shape_dart, 4, x, y, heading);
+        fill_fan(n, self ? C_DKCYAN : C_DKGREEN);
+        outline(n, self ? C_CYAN : C_GREEN);
+        break;
+    case 2: /* Vex */
+        n = transform(shape_vex, 8, x, y, heading);
+        outline(n, C_RED);
+        gfx_SetColor(C_DKRED);
+        gfx_FillCircle(x, y, 2);
+        gfx_SetColor((now & 256) ? C_ORANGE : C_RED);
+        gfx_SetPixel((uint24_t)x, (uint8_t)y);
+        break;
+    default:
+        n = transform(shape_hauler, 6, x, y, heading);
+        fill_fan(n, C_BROWN);
+        outline(n, C_GREY);
+        break;
+    }
+}
+
+/* ---- log helpers ---------------------------------------------------- */
+
+static uint8_t channel_color(uint8_t ch)
+{
+    switch (ch) {
+    case CHAN_MISSION: return C_YELLOW;
+    case CHAN_HAIL:    return C_GREEN;
+    default:           return C_LTBLUE;
+    }
+}
+
+static uint8_t newest_msg_first_line(void)
+{
+    uint8_t i = 0;
+    while (i + 1 < LOG_LINES && world.log[i + 1].text[0] &&
+           world.log[i + 1].msg == world.log_msg)
+        i++;
+    return i;
+}
+
+/* ---- server-rendered view (VIEW) ------------------------------------ */
+
+#define rd16 proto_i16
+
+/* Distance in metres as "850m", "2.45km", "1234km". */
+static char *fmt_range(char *p, uint32_t m)
+{
+    if (m < 1000u) {
+        p = fmt_u32(p, m);
+        *p++ = 'm';
+    } else if (m < 100000u) {
+        uint32_t ten_m = m / 10u;
+        p = fmt_u32(p, ten_m / 100u);
+        *p++ = '.';
+        p = fmt_uint(p, (unsigned)(ten_m % 100u), 2);
+        *p++ = 'k';
+        *p++ = 'm';
+    } else {
+        p = fmt_u32(p, m / 1000u);
+        *p++ = 'k';
+        *p++ = 'm';
+    }
+    return p;
+}
+
+/* Target label under the bracket / beside the arrow. */
+static void target_label(int x, int y)
+{
+    char buf[24];
+    char *p = buf;
+    int w;
+
+    if (!world.st.target_id)
+        return;
+    p = fmt_range(p, world.st.target_range);
+    memcpy(p, "  hull ", 7);
+    p = fmt_uint(p + 7, world.st.target_hull, 1);
+    *p++ = '%';
+    *p = '\0';
+    w = (int)gfx_GetStringWidth(buf);
+    if (x - w / 2 < 0) x = w / 2;
+    if (x + w / 2 > VIEW_W) x = VIEW_W - w / 2;
+    if (y > VIEW_H - 9) y = VIEW_H - 9;
+    text(buf, x - w / 2, y, C_RED);
+}
+
+static void draw_bracket(int x, int y, uint8_t h, uint8_t color)
+{
+    int k = h / 3 < 3 ? 3 : h / 3;
+    gfx_SetColor(color);
+    gfx_HorizLine(x - h, y - h, k);
+    gfx_VertLine(x - h, y - h, k);
+    gfx_HorizLine(x + h - k + 1, y - h, k);
+    gfx_VertLine(x + h, y - h, k);
+    gfx_HorizLine(x - h, y + h, k);
+    gfx_VertLine(x - h, y + h - k + 1, k);
+    gfx_HorizLine(x + h - k + 1, y + h, k);
+    gfx_VertLine(x + h, y + h - k + 1, k);
+    target_label(x, y + h + 3);
+}
+
+/* Bracket corners only (no target label), for the map. */
+static void draw_bracket_plain(int x, int y, uint8_t h, uint8_t color)
+{
+    int k = h / 3 < 3 ? 3 : h / 3;
+    gfx_SetColor(color);
+    gfx_HorizLine(x - h, y - h, k);
+    gfx_VertLine(x - h, y - h, k);
+    gfx_HorizLine(x + h - k + 1, y - h, k);
+    gfx_VertLine(x + h, y - h, k);
+    gfx_HorizLine(x - h, y + h, k);
+    gfx_VertLine(x - h, y + h - k + 1, k);
+    gfx_HorizLine(x + h - k + 1, y + h, k);
+    gfx_VertLine(x + h, y + h - k + 1, k);
+}
+
+static void draw_arrow(uint8_t angle, uint8_t color)
+{
+    int16_t c = icos8(angle), s = isin8(angle);
+    int x = VIEW_CX + ((c * 138) >> 7), y = VIEW_CY + ((s * 78) >> 7);
+    int tx = x + ((c * 9) >> 7), ty = y + ((s * 9) >> 7);
+    int lx = x - ((s * 5) >> 7), ly = y + ((c * 5) >> 7);
+    int rx = x + ((s * 5) >> 7), ry = y - ((c * 5) >> 7);
+    gfx_SetColor(color);
+    gfx_FillTriangle(tx, ty, lx, ly, rx, ry);
+    target_label(x - ((c * 18) >> 7), y - ((s * 18) >> 7) - 4);
+}
+
+static void draw_cross(int x, int y, uint8_t s, uint8_t color)
+{
+    gfx_SetColor(color);
+    gfx_HorizLine(x - s, y, s - 2);
+    gfx_HorizLine(x + 3, y, s - 2);
+    gfx_VertLine(x, y - s, s - 2);
+    gfx_VertLine(x, y + 3, s - 2);
+    gfx_SetPixel((uint24_t)x, (uint8_t)y);
+}
+
+/* Draw the stored VIEW, last primitive first (PROTOCOL.md). The bytes were
+ * validated on receipt (ops, lengths, colours, texture tags); coordinates
+ * are clamped here and every draw goes through clipped routines. */
+static void draw_view(void)
+{
+    static uint16_t offs[MAX_PRIMS];
+    uint16_t pos = 0;
+    uint8_t n = 0, i;
+    uint32_t pumped = now_ms();
+
+    while (n < world.view_count && pos < world.view_len) {
+        uint8_t sz = proto_op_size(world.view[pos]);
+        if (!sz || pos + 1u + sz > world.view_len)
+            break;
+        offs[n++] = pos;
+        pos = (uint16_t)(pos + 1u + sz);
+    }
+    for (i = n; i-- > 0;) {
+        const uint8_t *p = &world.view[offs[i]];
+        /* a frame full of large faces can take 200+ ms; keep lwIP serviced
+         * meanwhile (net_pump only fills the RX ring, so the VIEW being
+         * drawn here is untouched) */
+        if ((i & 15) == 15 && (uint32_t)(now_ms() - pumped) >= 60u) {
+            net_pump();          /* a pump costs ms: only in a slow frame */
+            input_sample();
+            pumped = now_ms();
+        }
+        uint8_t color = p[1];
+        int x = rd16(p + 2), y = rd16(p + 4);
+        switch (p[0]) {
+        case OP_LINE:
+            gfx_SetColor(color);
+            gfx_Line(x, y, rd16(p + 6), rd16(p + 8));
+            break;
+        case OP_DOT: {
+            uint8_t sz = p[6] < 1 ? 1 : p[6] > 4 ? 4 : p[6];
+            gfx_SetColor(color);
+            gfx_FillRectangle(x, y, sz, sz);
+            break;
+        }
+        case OP_DISC:
+        case OP_RING: {
+            uint16_t r = (uint16_t)rd16(p + 6);
+            if (r > VIEW_R_MAX) r = VIEW_R_MAX;
+            if (!r) r = 1;
+            gfx_SetColor(color);
+            if (p[0] == OP_DISC)
+                gfx_FillCircle(x, y, r);
+            else
+                gfx_Circle(x, y, r);
+            break;
+        }
+        case OP_BRACKET:
+            draw_bracket(x, y, p[6] < 3 ? 3 : p[6] > 80 ? 80 : p[6], color);
+            break;
+        case OP_ARROW:
+            draw_arrow(p[2], color);
+            break;
+        case OP_CROSS:
+            draw_cross(x, y, p[6] < 4 ? 4 : p[6] > 16 ? 16 : p[6], color);
+            break;
+        case OP_SPRITE: {
+            /* p[1] is the slot here, not a colour */
+            PROBE_T0();
+            sprites_draw(p[1], x, y);
+            PROBE_LAP(PR_SPR);
+            break;
+        }
+        default:
+            break;
+        }
+    }
+}
+
+static void draw_warp_streaks(uint32_t now)
+{
+    uint8_t i;
+    uint8_t phase = (uint8_t)(now >> 3);
+    for (i = 0; i < 28; i++) {
+        uint8_t a = (uint8_t)(i * 37 + 11);
+        uint8_t d = (uint8_t)((phase + i * 23) & 127);
+        int16_t c = icos8(a), s = isin8(a);
+        int x0 = VIEW_CX + ((c * d) >> 7), y0 = VIEW_CY + ((s * d) >> 7);
+        int len = 4 + d / 4;
+        gfx_SetColor(d > 80 ? C_WHITE : C_LTBLUE);
+        gfx_Line(x0, y0, x0 + ((c * len) >> 7), y0 + ((s * len) >> 7));
+    }
+}
+
+/* First-person canopy struts. */
+static void draw_cockpit(void)
+{
+    gfx_SetColor(C_DKCYAN);
+    gfx_Line(0, 36, 36, 0);
+    gfx_Line(VIEW_W - 1, 36, VIEW_W - 37, 0);
+    gfx_Line(0, VIEW_H - 40, 44, VIEW_H - 1);
+    gfx_Line(VIEW_W - 1, VIEW_H - 40, VIEW_W - 45, VIEW_H - 1);
+    gfx_SetColor(C_PANEL);
+    gfx_FillTriangle(0, VIEW_H - 1, 0, VIEW_H - 40, 44, VIEW_H - 1);
+    gfx_FillTriangle(VIEW_W - 1, VIEW_H - 1, VIEW_W - 1, VIEW_H - 40, VIEW_W - 45,
+                     VIEW_H - 1);
+}
+
+/* ---- HUD ------------------------------------------------------------ */
+
+static void bar(int x, int y, uint8_t w, uint8_t value, uint8_t color)
+{
+    uint8_t fill = (uint8_t)((value * (unsigned)(w - 2)) / 100u);
+    gfx_SetColor(C_DIM);
+    gfx_Rectangle(x, y, w, 7);
+    gfx_SetColor(color);
+    if (fill)
+        gfx_FillRectangle(x + 1, y + 1, fill, 5);
+}
+
+static uint8_t structure_color(uint8_t s)
+{
+    return s == 0 ? C_DIM : s > 66 ? C_DKGREEN : s > 33 ? C_YELLOW : C_RED;
+}
+
+static uint8_t heat_color(uint8_t heat, uint32_t now)
+{
+    if (heat > 100)
+        return (now & 128) ? C_RED : C_YELLOW;
+    return heat > 60 ? C_ORANGE : C_GREY;
+}
+
+/* One section box of the damage diagram. */
+static void sect_box(uint8_t s, int x, int y, uint8_t w, uint8_t h, uint32_t now)
+{
+    const wire_section_t *sec = &world.st.sec[s];
+    uint8_t fill = world.hit_flash[s] && (world.hit_flash[s] & 2) ? C_WHITE
+                   : structure_color(sec->structure);
+    gfx_SetColor(fill);
+    gfx_FillRectangle(x + 1, y + 1, w - 2, h - 2);
+    if (sec->structure == 0) { /* breached */
+        gfx_SetColor(C_RED);
+        gfx_Line(x, y, x + w - 1, y + h - 1);
+        gfx_Line(x + w - 1, y, x, y + h - 1);
+    }
+    gfx_SetColor(heat_color(sec->heat, now));
+    gfx_Rectangle(x, y, w, h);
+    if (sec->armor == 0 && sec->structure) { /* armor stripped: inner mark */
+        gfx_SetColor(C_ORANGE);
+        gfx_HorizLine(x + 2, y + h / 2, w - 4);
+    }
+}
+
+/* Cross-shaped section diagram, nose up:
+ *          [F]
+ *      [P][D/V][S]
+ *          [A]                                            */
+static void draw_sections(int x, int y, uint32_t now)
+{
+    sect_box(SEC_FORE, x + 14, y, 14, 10, now);
+    sect_box(SEC_PORT, x, y + 11, 14, 12, now);
+    sect_box(SEC_DORSAL, x + 14, y + 11, 14, 6, now);
+    sect_box(SEC_VENTRAL, x + 14, y + 17, 14, 6, now);
+    sect_box(SEC_STBD, x + 28, y + 11, 14, 12, now);
+    sect_box(SEC_AFT, x + 14, y + 24, 14, 10, now);
+}
+
+static uint8_t weapon_color(uint8_t state)
+{
+    switch (state) {
+    case WS_OK:         return C_WHITE;
+    case WS_DAMAGED:    return C_YELLOW;
+    case WS_OVERHEATED: return C_ORANGE;
+    default:            return C_DIM;
+    }
+}
+
+/* Weapon groups: one entry per part type, the selected one boxed.
+ * Labels are the part names ("Pulse laser x2"); if the row would not fit,
+ * unselected groups fall back to their 4-letter abbreviation, then all do. */
+#define WPN_RIGHT 264
+
+static uint8_t weapon_groups(uint8_t *first, uint8_t *count, uint8_t *best, uint8_t *ready)
+{
+    const msg_status_t *st = &world.st;
+    uint8_t n = 0, i, j;
+
+    for (i = 0; i < st->nweapons; i++) {
+        uint8_t part = st->weapons[i].part;
+        for (j = 0; j < n; j++)
+            if (st->weapons[first[j]].part == part)
+                break;
+        if (j == n) {
+            first[n] = i;
+            count[n] = 0;
+            best[n] = WS_OFFLINE;
+            ready[n] = 0;
+            n++;
+        }
+        count[j]++;
+        if (st->weapons[i].state < best[j]) best[j] = st->weapons[i].state;
+        if (st->weapons[i].ready > ready[j]) ready[j] = st->weapons[i].ready;
+    }
+    return n;
+}
+
+static void weapon_label(char *buf, uint8_t part, uint8_t count, bool full)
+{
+    const part_t *pt = game_part(part);
+    char *p = buf;
+    const char *name = pt ? (full ? pt->name : pt->abbr) : "Weapon";
+
+    strcpy(p, name);
+    p += strlen(p);
+    if (count > 1) {
+        *p++ = ' ';
+        *p++ = 'x';
+        p = fmt_uint(p, count, 1);
+    }
+    *p = '\0';
+}
+
+static void draw_weapons(int x, int y)
+{
+    const msg_status_t *st = &world.st;
+    static uint8_t first[MAX_WEAPONS], count[MAX_WEAPONS], best[MAX_WEAPONS],
+        ready[MAX_WEAPONS];
+    uint8_t ng = weapon_groups(first, count, best, ready);
+    uint8_t sel_part = st->weapon_sel < st->nweapons ? st->weapons[st->weapon_sel].part : 0;
+    uint8_t mode, g;
+    char buf[PART_NAME_MAX + 8];
+
+    if (!ng) {
+        text("Unarmed", x, y, C_DIM);
+        return;
+    }
+    /* mode 0: all full names; 1: selected full; 2: all abbreviations */
+    for (mode = 0; mode < 2; mode++) {
+        int w = x;
+        for (g = 0; g < ng; g++) {
+            uint8_t part = st->weapons[first[g]].part;
+            weapon_label(buf, part, count[g], mode == 0 || part == sel_part);
+            w += (int)gfx_GetStringWidth(buf) + 10;
+        }
+        if (w - 10 <= WPN_RIGHT)
+            break;
+    }
+    for (g = 0; g < ng; g++) {
+        uint8_t part = st->weapons[first[g]].part;
+        bool sel = part == sel_part;
+        int tw;
+
+        weapon_label(buf, part, count[g], mode == 0 || (mode == 1 && sel));
+        tw = (int)gfx_GetStringWidth(buf);
+        if (x + tw > WPN_RIGHT)
+            break;
+        if (sel) {
+            gfx_SetColor(C_DKBLUE);
+            gfx_FillRectangle(x - 2, y - 2, tw + 4, 11);
+            gfx_SetColor(C_CYAN);
+            gfx_Rectangle(x - 2, y - 2, tw + 4, 11);
+        }
+        text(buf, x, y, sel ? weapon_color(best[g]) : C_GREY);
+        /* ready tick under the label */
+        gfx_SetColor(ready[g] >= 100 ? C_GREEN : C_DIM);
+        gfx_HorizLine(x, y + 9, (uint24_t)((tw * ready[g]) / 100));
+        x += tw + 10;
+    }
+}
+
+/* Rounds ready in the magazines of one launcher type (*ready) and of its
+ * ammunition in the hold (*held): the selected weapon's type if it uses
+ * ammo, else the first launcher's. False if no weapon uses ammo. */
+static bool rockets_left(unsigned *ready, unsigned *held)
+{
+    uint8_t i, part = 0;
+    const wire_weapon_t *w;
+    *ready = *held = 0;
+    if (world.st.weapon_sel < world.st.nweapons &&
+        world.st.weapons[world.st.weapon_sel].ammo != 255)
+        part = world.st.weapons[world.st.weapon_sel].part;
+    for (i = 0; i < world.st.nweapons; i++) {
+        w = &world.st.weapons[i];
+        if (w->ammo == 255 || (part && w->part != part))
+            continue;
+        if (!part) {
+            part = w->part;
+            if (w->reserve != RESERVE_NA)
+                *held = w->reserve;   /* one stock per ammunition type */
+        } else if (!*held && w->reserve != RESERVE_NA)
+            *held = w->reserve;
+        *ready += w->ammo;
+    }
+    return part != 0;
+}
+
+/* Radar: forward is up, rx right; elevation drawn as a stem. */
+static void draw_radar(int cx, int cy, uint8_t r)
+{
+    uint8_t i;
+    gfx_SetColor(C_DKBLUE);
+    gfx_FillCircle(cx, cy, r);
+    gfx_SetColor(C_DKCYAN);
+    gfx_Circle(cx, cy, r);
+    gfx_Circle(cx, cy, r / 2);
+    gfx_SetColor(C_DIM);
+    gfx_HorizLine(cx - r + 1, cy, 2 * r - 1);
+    gfx_VertLine(cx, cy - r + 1, 2 * r - 1);
+    for (i = 0; i < world.ncontacts; i++) {
+        const uint8_t *c = &world.contacts[i * CONTACT_BYTES];
+        uint16_t id = (uint16_t)(c[0] | (c[1] << 8));
+        uint8_t kind = c[2];
+        int8_t rx = (int8_t)c[3], ry = (int8_t)c[4], rz = (int8_t)c[5];
+        int px = cx + (rx * (int)r) / 64, py = cy - (ry * (int)r) / 64;
+        int stem = -(rz * (int)r) / 128;
+        uint8_t col = kind == CK_HOSTILE ? C_RED : kind == CK_ROCKET ? C_ORANGE
+                    : kind == CK_STATION ? C_CYAN : kind == CK_CACHE ? C_YELLOW : C_GREEN;
+        if (stem) {
+            gfx_SetColor(C_GREY);
+            gfx_Line(px, py, px, py + stem);
+        }
+        gfx_SetColor(col);
+        gfx_FillRectangle(px - 1, py + stem - 1, kind == CK_ROCKET ? 2 : 3,
+                          kind == CK_ROCKET ? 2 : 3);
+        if (id && id == world.st.target_id) {
+            gfx_SetColor(C_WHITE);
+            gfx_Rectangle(px - 3, py + stem - 3, 7, 7);
+        }
+    }
+    gfx_SetColor(C_CYAN);
+    gfx_SetPixel((uint24_t)cx, (uint8_t)cy);
+}
+
+/* Status words for the HUD: the most urgent condition, in plain words. */
+static const char *status_word(uint32_t now, uint8_t *color)
+{
+    uint8_t f = world.st.flags;
+    if (f & STF_BROWNOUT) {
+        *color = (now & 256) ? C_RED : C_ORANGE;
+        return "Low power";
+    }
+    if (f & STF_OVERHEAT) {
+        *color = (now & 256) ? C_RED : C_ORANGE;
+        return "Overheat";
+    }
+    if (f & STF_DOCKED) {
+        *color = C_CYAN;
+        return "Docked";
+    }
+    if (f & STF_ORBIT) {
+        *color = C_CYAN;
+        return "Orbit";
+    }
+    if (f & STF_COURSE) {
+        *color = C_GREEN;
+        return "Autopilot";
+    }
+    *color = C_DIM;
+    return f & STF_THIRD ? "Chase cam" : "Cockpit";
+}
+
+/* HUD, 48 px under the view:
+ *   [damage   ] | weapons                         | radar
+ *   [diagram  ] | Speed 50m/s          Set 50m/s  |   (warp: Warp 1.5 (2.8c)  Set 2.0)
+ *   [         ] | Energy [===]  Shields [===]     |
+ *   Hull 100%   | Ammo 4 +20           Chase cam  |          */
+#define HUD_COL  72
+#define HUD_R    262
+#define HUD_ROW(n) (HUD_Y + 3 + 11 * (n))
+
+static void draw_hud(uint32_t now)
+{
+    char buf[24];
+    char *p;
+    const msg_status_t *st = &world.st;
+    bool warp = (st->flags & STF_WARPING) && st->warp_now;
+    const char *word;
+    uint8_t wc;
+    unsigned rk_ready, rk_held;
+    int x;
+
+    gfx_SetColor(C_PANEL);
+    gfx_FillRectangle(0, HUD_Y, 320, 240 - HUD_Y);
+    gfx_SetColor(C_DKCYAN);
+    gfx_HorizLine(0, HUD_Y, 320);
+
+    draw_sections(12, HUD_Y + 3, now);
+    text("Hull", 2, HUD_Y + 39, C_GREY);
+    p = fmt_uint(buf, st->hull, 1);
+    *p++ = '%';
+    *p = '\0';
+    text(buf, 38, HUD_Y + 39, st->hull > 60 ? C_GREEN : st->hull > 25 ? C_YELLOW : C_RED);
+
+    draw_weapons(HUD_COL + 2, HUD_ROW(0) + 1);
+
+    /* row 2: speed now, and the setting it is heading for */
+    if (warp) {
+        p = buf;
+        memcpy(p, "Warp ", 5);
+        fmt_speed(p + 5, st->speed, st->warp_now);
+    } else {
+        memcpy(buf, "Speed ", 6);
+        fmt_speed(buf + 6, st->speed, 0);
+    }
+    text(buf, HUD_COL, HUD_ROW(1), warp ? C_LTBLUE : C_WHITE);
+    x = HUD_COL + (int)gfx_GetStringWidth(buf) + 8;     /* where "Set" may start */
+    p = buf;
+    memcpy(p, "Set ", 4);
+    p += 4;
+    if (st->flags & STF_WARPING) {   /* "Warp 1.5 (2.8c)" is on the left */
+        p = fmt_tenths(p, st->warp_set);
+        *p = '\0';
+    } else {
+        fmt_speed(p, st->set_speed, 0);
+    }
+    /* fast sublight ("Speed 4581m/s  Set 4581m/s") does not fit the row:
+     * then the setting is shown without its label */
+    p = HUD_R - (int)gfx_GetStringWidth(buf) < x ? buf + 4 : buf;
+    text(p, HUD_R - (int)gfx_GetStringWidth(p), HUD_ROW(1),
+         st->set_speed || (st->flags & STF_WARPING) ? C_GREY : C_DIM);
+
+    /* row 3: energy (capacitor) and shields */
+    text("Energy", HUD_COL, HUD_ROW(2), C_GREY);
+    x = HUD_COL + (int)gfx_GetStringWidth("Energy") + 4;
+    bar(x, HUD_ROW(2), 36, st->capacitor, st->capacitor < 20 ? C_RED : C_YELLOW);
+    x += 42;
+    text("Shields", x, HUD_ROW(2), C_GREY);
+    x += (int)gfx_GetStringWidth("Shields") + 4;
+    if (st->shields == SHIELDS_NONE)
+        text("none", x, HUD_ROW(2), C_DIM);
+    else
+        bar(x, HUD_ROW(2), HUD_R - x > 40 ? 40 : (uint8_t)(HUD_R - x), st->shields, C_LTBLUE);
+
+    /* row 4: rockets loaded (+ in the hold), and the status word */
+    if (rockets_left(&rk_ready, &rk_held)) {
+        p = buf;
+        memcpy(p, "Ammo ", 5);
+        p = fmt_uint(p + 5, rk_ready, 1);
+        if (rk_held) {
+            *p++ = ' ';
+            *p++ = '+';
+            p = fmt_uint(p, rk_held, 1);
+        }
+        *p = '\0';
+        text(buf, HUD_COL, HUD_ROW(3), rk_ready ? C_GREY : rk_held ? C_YELLOW : C_ORANGE);
+    }
+    word = status_word(now, &wc);
+    text(word, HUD_R - (int)gfx_GetStringWidth(word), HUD_ROW(3), wc);
+
+    draw_radar(287, HUD_Y + 24, 21);
+}
+
+static void draw_overlays(uint32_t now)
+{
+    char buf[40];
+    char *p;
+    uint8_t i;
+    bool fresh = (uint32_t)(now - world.log_ms) < 8000u;
+
+    /* message log, top-left: newest message bright, older lines dim */
+    for (i = 0; i < LOG_LINES; i++) {
+        const log_line_t *l = &world.log[LOG_LINES - 1 - i];
+        if (!l->text[0])
+            continue;
+        if ((uint32_t)(now - world.log_ms) > 12000u)
+            break;
+        text(l->text, 2, 2 + i * 9,
+             (fresh && l->msg == world.log_msg) ? channel_color(l->channel) : C_DIM);
+    }
+
+    /* sector + credits, bottom-right of the view */
+    p = fmt_u32(buf, world.credits);
+    memcpy(p, " credits  Sector ", 17);
+    p += 17;
+    p = fmt_uint(p, world.sx, 1);
+    *p++ = ',';
+    p = fmt_uint(p, world.sy, 1);
+    *p = '\0';
+    text(buf, VIEW_W - 2 - (int)gfx_GetStringWidth(buf), VIEW_H - 10,
+         (uint32_t)(now - world.credit_flash_ms) < 3000u && world.credit_flash_ms
+             ? C_YELLOW : C_DIM);
+
+    if (world.st.flags & STF_DESTROYED) {
+        gfx_SetTextScale(2, 2);
+        text_center("SHIP LOST", 70, (now & 512) ? C_RED : C_ORANGE);
+        gfx_SetTextScale(1, 1);
+        text_center("Awaiting a new commission...", 96, C_GREY);
+    } else if (world.st.flags & STF_BROWNOUT) {
+        if (now & 512)
+            text_center("Low power - [trace] to shed load", 44, C_ORANGE);
+    } else if (world.st.flags & STF_DOCKED) {
+        text_center("Docked - [y=] supplies", 60, C_CYAN);
+    }
+}
+
+/* What the flight HUD shows, hashed: the status, hit highlights, radar
+ * contacts and, only while something blinks, the blink phase. Never 0. */
+static uint32_t hud_signature(uint32_t now)
+{
+    /* rotate-xor in the native 24-bit int: a 32-bit multiply per byte
+     * (FNV) costs several ms a frame on the eZ80 */
+    unsigned h = 0x5A17u;
+    const uint8_t *p;
+    unsigned n;
+    uint8_t i, blink = 0;
+
+#define HUD_MIX(b) (h = ((h << 3) | (h >> 21)) ^ (b))
+    for (p = (const uint8_t *)&world.st, n = sizeof world.st; n--; p++)
+        HUD_MIX(*p);
+    for (i = 0; i < NSECT; i++) {
+        HUD_MIX(world.hit_flash[i]);
+        if (world.st.sec[i].heat > 100)
+            blink |= (now & 128) ? 1 : 2;           /* heat_color() */
+    }
+    if (world.st.flags & (STF_BROWNOUT | STF_OVERHEAT))
+        blink |= (now & 256) ? 4 : 8;               /* status_word() */
+    HUD_MIX(blink);
+    HUD_MIX(world.ncontacts);
+    for (p = world.contacts, n = (unsigned)world.ncontacts * CONTACT_BYTES; n--; p++)
+        HUD_MIX(*p);
+#undef HUD_MIX
+    return (uint32_t)(h & 0xFFFFFFu) | 1u;
+}
+
+void render_play(uint32_t now)
+{
+    bool warping = (world.st.flags & STF_WARPING) || (world.view_flags & VIEWF_WARP);
+    PROBE_T0();
+
+    uint32_t sig = hud_signature(now);
+    bool hud_ok = sig == hud_sig[draw_buf];
+
+    gfx_SetTextScale(1, 1);
+    if (hud_ok) {
+        gfx_SetColor(C_SPACE);
+        gfx_FillRectangle_NoClip(0, 0, VIEW_W, HUD_Y);
+    } else {
+        gfx_FillScreen(C_SPACE);
+    }
+    PROBE_LAP(PR_FILL);
+    gfx_SetClipRegion(0, 0, VIEW_W, VIEW_H);
+    draw_view();
+    PROBE_LAP(PR_VIEW);
+    if (warping)
+        draw_warp_streaks(now);
+    if (!(world.st.flags & STF_THIRD))
+        draw_cockpit();
+    gfx_SetClipRegion(0, 0, 320, 240);
+    draw_overlays(now);
+    if (!hud_ok) {
+        draw_hud(now);
+        hud_sig[draw_buf] = sig;
+    }
+    PROBE_LAP(PR_HUD);
+    gfx_SwapDraw();
+    draw_buf ^= 1;
+    PROBE_LAP(PR_SWAP);
+}
+
+/* ---- shipyard ------------------------------------------------------- */
+
+#define SY_LIST_X   134
+#define SY_LIST_Y   18
+#define SY_ROW_H    11
+#define SY_VISIBLE  14
+#define SY_VAL_X    54          /* value column, after "Design"/"Fore 1" */
+
+static const char *part_name(uint8_t id)
+{
+    const part_t *p = game_part(id);
+    return id == 0 ? "-- empty --" : p ? p->name : "?";
+}
+
+/* True if a list row's value would run into the "< >" markers. */
+static bool sy_long_value(uint8_t row)
+{
+    const char *v;
+    if (row == SY_ROW_TEMPLATE)
+        v = shipyard.tpl == 0xFF ? "(custom)" : world.templates[shipyard.tpl].name;
+    else if (row == SY_ROW_FRAME)
+        return false;
+    else
+        v = part_name(shipyard.design.slot[shipyard.row_sec[row]][shipyard.row_slot[row]]);
+    return SY_LIST_X + SY_VAL_X + (int)gfx_GetStringWidth(v) > 312 - 18;
+}
+
+/* Section box on the schematic: label above, part abbreviations inside. */
+static void sy_box(uint8_t s, int x, int y, bool hi)
+{
+    const design_t *d = &shipyard.design;
+    uint8_t i, n = d->n[s];
+    int h = 3 + 9 * (n ? n : 1);
+
+    gfx_SetColor(hi ? C_DKBLUE : C_PANEL);
+    gfx_FillRectangle(x, y, 40, h);
+    gfx_SetColor(hi ? C_CYAN : C_DIM);
+    gfx_Rectangle(x, y, 40, h);
+    for (i = 0; i < n; i++) {
+        const part_t *pt = game_part(d->slot[s][i]);
+        text(d->slot[s][i] ? (pt ? pt->abbr : "?") : ".", x + 4, y + 2 + i * 9,
+             d->slot[s][i] ? C_WHITE : C_DIM);
+    }
+    /* label: the section's name (armor is in the details column) */
+    text(section_short[s], x, y - 9, hi ? C_CYAN : C_GREY);
+}
+
+/* Ship stats under the schematic: "Label value" items flowed left to right
+ * inside the left column (x 4..128), 9 px lines, 8 px if it takes six. */
+#define SY_STAT_W    124
+#define SY_STAT_Y    172
+#define SY_STAT_MAX  8
+
+static char sy_item[SY_STAT_MAX][20];
+static uint8_t sy_item_col[SY_STAT_MAX];
+static uint8_t sy_nitems;
+
+static char *sy_add(const char *label, uint8_t color)
+{
+    char *p = sy_item[sy_nitems];
+    sy_item_col[sy_nitems++] = color;
+    strcpy(p, label);
+    return p + strlen(p);
+}
+
+static void sy_stats(const msg_design_result_t *r)
+{
+    static uint8_t line[SY_STAT_MAX];
+    static int xs[SY_STAT_MAX];
+    char *p;
+    uint8_t i, nl = 0, pitch;
+    int x = 4;
+
+    sy_nitems = 0;
+    fmt_speed(sy_add("Speed ", C_GREY), r->max_speed, 0);
+    if (r->warp_max) {
+        p = fmt_tenths(sy_add("Warp ", C_GREY), r->warp_max);
+        *p = '\0';
+    } else {
+        sy_add("No warp", C_DIM);
+    }
+    /* drawn at full load / what the generators make */
+    p = fmt_tenths(sy_add("Power ", r->draw > r->gen ? C_ORANGE : C_GREY), r->draw);
+    *p++ = '/';
+    p = fmt_tenths(p, r->gen);
+    *p = '\0';
+    p = fmt_uint(sy_add("Mass ", C_GREY), r->mass, 1);
+    *p++ = 't';
+    *p = '\0';
+    p = fmt_uint(sy_add("Turn ", C_GREY), r->turn, 1);
+    *p = '\0';
+    if (r->shields) {
+        p = fmt_uint(sy_add("Shields ", C_GREY), r->shields, 1);
+        *p = '\0';
+    }
+    p = fmt_uint(sy_add("Rounds ", r->rockets ? C_GREY : C_DIM), r->rockets, 1);
+    *p = '\0';
+    if (r->hold_kg) {
+        /* cargo capacity in tonnes, tenths shown when not whole */
+        p = sy_add("Hold ", C_GREY);
+        p = r->hold_kg % 1000u ? fmt_tenths(p, r->hold_kg / 100u) : fmt_u32(p, r->hold_kg / 1000u);
+        *p++ = 't';
+        *p = '\0';
+    }
+
+    for (i = 0; i < sy_nitems; i++) {
+        int w = (int)gfx_GetStringWidth(sy_item[i]);
+        if (x > 4 && x + w > 4 + SY_STAT_W) {
+            x = 4;
+            nl++;
+        }
+        line[i] = nl;
+        xs[i] = x;
+        x += w + 6;
+    }
+    pitch = nl >= 5 ? 8 : 9;
+    for (i = 0; i < sy_nitems; i++)
+        text(sy_item[i], xs[i], SY_STAT_Y + line[i] * pitch, sy_item_col[i]);
+}
+
+static int sy_box_h(uint8_t s)
+{
+    uint8_t n = shipyard.design.n[s];
+    return 3 + 9 * (n ? n : 1);
+}
+
+void render_shipyard(uint32_t now)
+{
+    const msg_design_result_t *r = &world.result;
+    uint8_t cs = shipyard_cur_section();
+    int x0 = 4, y, mid;
+    uint8_t row, i;
+    char buf[44];
+    char *p;
+    const frame_t *f = game_frame(shipyard.design.frame);
+
+    frame_begin();
+    draw_starfield(0x5A1Du, (int16_t)(now >> 4), 0, 240);
+
+    text("SHIPYARD", 4, 3, C_CYAN);
+    /* wallet, and what launching this design would charge or refund */
+    p = buf;
+    if (world.have_result && r->charge != 0) {
+        if (r->charge > 0) {
+            memcpy(p, "Cost ", 5);
+            p = fmt_u32(p + 5, (uint32_t)r->charge);
+        } else {
+            memcpy(p, "Refund ", 7);
+            p = fmt_u32(p + 7, (uint32_t)(-r->charge));
+        }
+        memcpy(p, " of ", 4);
+        p += 4;
+    }
+    p = fmt_u32(p, world.credits);
+    memcpy(p, " credits", 8);
+    p[8] = '\0';
+    text(buf, 316 - (int)gfx_GetStringWidth(buf), 3,
+         world.have_result && r->charge > 0 && (uint32_t)r->charge > world.credits
+             ? C_RED : C_GREEN);
+    gfx_SetColor(C_DKCYAN);
+    gfx_HorizLine(0, 13, 320);
+
+    /* schematic, nose up */
+    y = 28;
+    sy_box(SEC_FORE, x0 + 42, y, cs == SEC_FORE);
+    y += sy_box_h(SEC_FORE) + 12;
+    mid = y;
+    sy_box(SEC_PORT, x0, mid, cs == SEC_PORT);
+    sy_box(SEC_DORSAL, x0 + 42, mid, cs == SEC_DORSAL);
+    sy_box(SEC_VENTRAL, x0 + 42, mid + sy_box_h(SEC_DORSAL) + 11, cs == SEC_VENTRAL);
+    sy_box(SEC_STBD, x0 + 84, mid, cs == SEC_STBD);
+    y = mid + sy_box_h(SEC_DORSAL) + 11 + sy_box_h(SEC_VENTRAL) + 12;
+    if (mid + sy_box_h(SEC_PORT) + 12 > y) y = mid + sy_box_h(SEC_PORT) + 12;
+    sy_box(SEC_AFT, x0 + 42, y, cs == SEC_AFT);
+
+    /* stats from the server, flowed into lines under the schematic */
+    if (world.have_result)
+        sy_stats(r);
+
+    /* list */
+    gfx_SetColor(C_PANEL);
+    gfx_FillRectangle(SY_LIST_X - 4, SY_LIST_Y - 2, 320 - SY_LIST_X + 4, SY_VISIBLE * SY_ROW_H + 4);
+    for (i = 0; i < SY_VISIBLE; i++) {
+        row = (uint8_t)(shipyard.top + i);
+        if (row >= shipyard.nrows)
+            break;
+        y = SY_LIST_Y + i * SY_ROW_H;
+        if (row == shipyard.row) {
+            gfx_SetColor(C_DKBLUE);
+            gfx_FillRectangle(SY_LIST_X - 3, y - 2, 320 - SY_LIST_X + 2, SY_ROW_H);
+            gfx_SetColor(C_CYAN);
+            gfx_Rectangle(SY_LIST_X - 3, y - 2, 320 - SY_LIST_X + 2, SY_ROW_H);
+        }
+        if (row == SY_ROW_TEMPLATE) {
+            text("Design", SY_LIST_X, y, C_GREY);
+            text(shipyard.tpl == 0xFF ? "(custom)" : world.templates[shipyard.tpl].name,
+                 SY_LIST_X + SY_VAL_X, y, C_YELLOW);
+        } else if (row == SY_ROW_FRAME) {
+            text("Hull", SY_LIST_X, y, C_GREY);
+            text(f ? f->name : "?", SY_LIST_X + SY_VAL_X, y, C_YELLOW);
+        } else {
+            uint8_t s = shipyard.row_sec[row], k = shipyard.row_slot[row];
+            uint8_t pid = shipyard.design.slot[s][k];
+            p = buf;
+            strcpy(p, section_short[s]);
+            p += strlen(p);
+            *p++ = ' ';
+            p = fmt_uint(p, k + 1u, 1);
+            *p = '\0';
+            text(buf, SY_LIST_X, y, k == 0 ? C_CYAN : C_DKCYAN);
+            text(part_name(pid), SY_LIST_X + SY_VAL_X, y, pid ? C_WHITE : C_DIM);
+        }
+        if (row == shipyard.row && !sy_long_value(row)) {
+            text("<", 312 - 16, y, (now & 256) ? C_CYAN : C_DKCYAN);
+            text(">", 312 - 6, y, (now & 256) ? C_CYAN : C_DKCYAN);
+        }
+    }
+    if (shipyard.top > 0)
+        text("^", 312, SY_LIST_Y - 2, C_GREY);
+    if (shipyard.top + SY_VISIBLE < shipyard.nrows)
+        text("v", 312, SY_LIST_Y + SY_VISIBLE * SY_ROW_H - 8, C_GREY);
+
+    /* details of the selected row (right column, 23 columns wide) */
+    y = SY_LIST_Y + SY_VISIBLE * SY_ROW_H + 6;
+    if (shipyard.row == SY_ROW_TEMPLATE && shipyard.tpl != 0xFF) {
+        text_wrap(world.templates[shipyard.tpl].blurb, SY_LIST_X - 2, y, 23, C_GREY, 2);
+    } else if (shipyard.row == SY_ROW_FRAME && f) {
+        p = buf;
+        memcpy(p, "Section strength ", 17);
+        p = fmt_uint(p + 17, f->structure, 1);
+        *p = '\0';
+        text(buf, SY_LIST_X - 2, y, C_GREY);
+        memcpy(buf, "Core strength ", 14);
+        p = fmt_uint(buf + 14, f->keel, 1);
+        *p = '\0';
+        text(buf, SY_LIST_X - 2, y + 10, C_GREY);
+        memcpy(buf, "Cost ", 5);
+        p = fmt_u32(buf + 5, f->cost);
+        memcpy(p, " credits", 8);
+        p[8] = '\0';
+        text(buf, SY_LIST_X - 2, y + 20, C_DIM);
+    } else if (shipyard.row >= SY_ROW_SLOTS) {
+        uint8_t sec = shipyard.row_sec[shipyard.row];
+        const part_t *pt = game_part(shipyard.design.slot[sec][shipyard.row_slot[shipyard.row]]);
+        /* the section first: its name and armor from the last DESIGN_RESULT */
+        p = buf;
+        strcpy(p, section_names[sec]);
+        p += strlen(p);
+        if (world.have_result) {
+            memcpy(p, " armor ", 7);
+            p = fmt_uint(p + 7, world.result.armor[sec], 1);
+        } else {
+            memcpy(p, " section", 8);
+            p += 8;
+        }
+        *p = '\0';
+        text(buf, SY_LIST_X - 2, y, C_DKCYAN);
+        y += 10;
+        if (pt) {
+            y += 10 * text_wrap(pt->blurb, SY_LIST_X - 2, y, 23, C_GREY, 2);
+            p = buf;
+            memcpy(p, "Cost ", 5);
+            p = fmt_u32(p + 5, pt->cost);
+            *p++ = ',';
+            *p++ = ' ';
+            p = fmt_uint(p, pt->mass, 1);
+            *p++ = 't';
+            if (pt->power) {
+                *p++ = ',';
+                *p++ = ' ';
+                *p++ = pt->power < 0 ? '-' : '+';
+                p = fmt_tenths(p, (uint32_t)(pt->power < 0 ? -pt->power : pt->power));
+                memcpy(p, "PU/s", 4);
+                p += 4;
+            }
+            *p = '\0';
+            text(buf, SY_LIST_X - 2, y, C_DIM);
+        } else {
+            text("Empty slot", SY_LIST_X - 2, y, C_DIM);
+        }
+    }
+
+    /* server verdict + keys */
+    if (shipyard.launching)
+        text_center("Commissioning...", 221, (now & 256) ? C_GREEN : C_DKGREEN);
+    else if (world.have_result) {
+        size_t n = strlen(r->text);
+        if (n > 39) n = 39;
+        memcpy(buf, r->text, n);
+        buf[n] = '\0';
+        text_center(buf, 221, r->ok ? C_GREEN : C_RED);
+    }
+    text(shipyard.refit ? "arrows edit  ENTER refit  CLEAR back"
+                        : "arrows edit  DEL clear  ENTER launch", 4, 231, C_DIM);
+    frame_end();
+}
+
+/* ---- [graph] map: sector chart + sensors, galaxy grid --------------- */
+
+#define CH_X0   2
+#define CH_Y0   14
+#define CH_W    198
+#define CH_H    200
+#define CH_CX   (CH_X0 + CH_W / 2)
+#define CH_CY   (CH_Y0 + CH_H / 2)
+#define CH_R    96            /* px from the centre to the chart edge */
+#define PANEL_X 206
+#define LIST_ROWS 9
+#define LS_PER_KM (1.0f / 299792.458f)
+
+/* chart radius (light-seconds) per zoom step, closest first */
+static const float zoom_ls[MAP_ZOOMS] = {
+    0.0002f, 0.01f, 0.1f, 1.0f, 10.0f, 100.0f, 1000.0f, 10000.0f, 40000.0f,
+};
+static const char *const zoom_label[MAP_ZOOMS] = {
+    "60 km", "3000 km", "0.1 lt-sec", "1 lt-sec", "10 lt-sec", "100 lt-sec",
+    "1k lt-sec", "10k lt-sec", "40k lt-sec",
+};
+
+static float fix_to_ls(int32_t v)
+{
+    return (float)v / 65536.0f;
+}
+
+/* Compact distance for the body list (<= 5 chars, light-seconds). */
+static char *fmt_ls_short(char *p, float d)
+{
+    if (d >= 10000.0f) {
+        p = fmt_u32(p, (uint32_t)(d / 1000.0f));
+        *p++ = 'k';
+    } else if (d >= 100.0f) {
+        p = fmt_u32(p, (uint32_t)d);
+    } else if (d >= 0.1f) {
+        p = fmt_tenths(p, (uint32_t)(d * 10.0f + 0.5f));
+    } else {
+        memcpy(p, "<.1", 3);
+        p += 3;
+    }
+    return p;
+}
+
+/* Precise distance: metres/km below 1 light-second, else "12.3 lt-sec". */
+static char *fmt_ls_long(char *p, float d)
+{
+    if (d < 1.0f) {
+        p = fmt_range(p, (uint32_t)(d * (float)LIGHT_SPEED));
+    } else {
+        p = fmt_tenths(p, (uint32_t)(d * 10.0f + 0.5f));
+        memcpy(p, " lt-sec", 7);
+        p += 7;
+    }
+    return p;
+}
+
+static float body_dist(const body_t *b)
+{
+    float dx = fix_to_ls(b->x - world.st.x), dy = fix_to_ls(b->y - world.st.y);
+    float dz = fix_to_ls(b->z - world.st.z);
+    return sqrtf(dx * dx + dy * dy + dz * dz);
+}
+
+/* Chart position of a point dx, dy (ls from the ship). False if far off. */
+static bool chart_xy(float dx, float dy, float scale, int *x, int *y)
+{
+    float px = dx * scale, py = dy * scale;
+    if (px < -3000.0f || px > 3000.0f || py < -3000.0f || py > 3000.0f)
+        return false;
+    *x = CH_CX + (int)px;
+    *y = CH_CY - (int)py;
+    return true;
+}
+
+static void chart_body(const body_t *b, uint8_t i, float scale, bool sel, bool course,
+                       uint32_t now)
+{
+    int x, y;
+    float rp = (float)b->radius_km * LS_PER_KM * scale;
+    unsigned r = rp > 999.0f ? 999u : (unsigned)rp;
+
+    if (!chart_xy(fix_to_ls(b->x - world.st.x), fix_to_ls(b->y - world.st.y), scale,
+                  &x, &y))
+        return;
+    switch (b->kind) {
+    case BODY_STAR:
+        gfx_SetColor(C_YELLOW);
+        gfx_FillCircle(x, y, r < 3 ? 3 : r);
+        gfx_SetColor(C_ORANGE);
+        gfx_Circle(x, y, (r < 3 ? 3 : r) + 2);
+        break;
+    case BODY_PLANET:
+        gfx_SetColor((i % 3) == 0 ? C_BLUE : (i % 3) == 1 ? C_DKGREEN : C_BROWN);
+        gfx_FillCircle(x, y, r < 2 ? 2 : r);
+        gfx_SetColor(C_LTBLUE);
+        gfx_Circle(x, y, (r < 2 ? 2 : r) + 1);
+        break;
+    case BODY_STATION:
+        gfx_SetColor(C_CYAN);
+        gfx_Rectangle(x - 2, y - 2, 5, 5);
+        break;
+    case BODY_ASTEROIDS:
+        gfx_SetColor(C_GREY);
+        if (r > 2 && r < 400) {
+            uint8_t a;
+            for (a = 0; a < 32; a++)  /* dotted ring */
+                gfx_SetPixel((uint24_t)(x + ((icos8((uint8_t)(a * 8)) * (int)r) >> 7)),
+                             (uint8_t)(y + ((isin8((uint8_t)(a * 8)) * (int)r) >> 7)));
+        }
+        gfx_FillRectangle(x - 1, y - 1, 2, 2);
+        gfx_SetPixel((uint24_t)(x + 2), (uint8_t)(y + 1));
+        break;
+    case BODY_NEBULA:
+        gfx_SetColor(C_DKPURPLE);
+        if (r < 400)
+            gfx_Circle(x, y, r < 4 ? 4 : r);
+        break;
+    default:
+        break;
+    }
+    if (course && (now & 256)) {
+        gfx_SetColor(C_GREEN);
+        gfx_Circle(x, y, (r < 5 ? 5 : r) + 4);
+    }
+    if (sel) {
+        unsigned h = (r < 4 ? 4 : r) + 3;
+        if (h > 60) h = 60;
+        draw_bracket_plain(x, y, (uint8_t)h, C_YELLOW);
+    }
+}
+
+static void chart_ship(void)
+{
+    /* nose along the chart heading; screen y points down */
+    uint8_t n = transform(shape_dart, 4, CH_CX, CH_CY, (uint8_t)(0u - world.st.heading));
+    fill_fan(n, C_DKCYAN);
+    outline(n, C_CYAN);
+}
+
+static void chart_contacts(float scale)
+{
+    uint8_t i;
+    for (i = 0; i < world.ncontacts; i++) {
+        const uint8_t *c = &world.contacts[i * CONTACT_BYTES];
+        uint8_t kind = c[2];
+        float d = (float)proto_u32(c + 6) / (float)LIGHT_SPEED;
+        uint8_t b = c[10];
+        int x, y;
+        if (kind == CK_STATION)
+            continue;  /* already on the chart as a body */
+        if (!chart_xy(d * (float)icos8(b) / 127.0f, d * (float)isin8(b) / 127.0f, scale,
+                      &x, &y))
+            continue;
+        gfx_SetColor(kind == CK_HOSTILE ? C_RED : kind == CK_ROCKET ? C_ORANGE
+                     : kind == CK_CACHE ? C_YELLOW : C_GREEN);
+        gfx_FillRectangle(x - 1, y - 1, 3, 3);
+    }
+}
+
+/* Sector edges (+-32768 ls) where they cross the chart: space continues. */
+static void chart_edges(float scale)
+{
+    float ox = fix_to_ls(world.st.x), oy = fix_to_ls(world.st.y);
+    float e;
+    int k;
+    gfx_SetColor(C_DKBLUE);
+    for (k = -1; k <= 1; k += 2) {
+        e = ((float)k * 32768.0f - ox) * scale;
+        if (e > -CH_R && e < CH_R)
+            gfx_VertLine(CH_CX + (int)e, CH_Y0, CH_H);
+        e = ((float)k * 32768.0f - oy) * scale;
+        if (e > -CH_R && e < CH_R)
+            gfx_HorizLine(CH_X0, CH_CY - (int)e, CH_W);
+    }
+}
+
+static void panel_frame(void)
+{
+    gfx_SetColor(C_PANEL);
+    gfx_FillRectangle(PANEL_X - 2, 12, 320 - PANEL_X + 2, 204);
+    gfx_SetColor(C_DKCYAN);
+    gfx_Rectangle(PANEL_X - 2, 12, 320 - PANEL_X + 2, 204);
+}
+
+static void key_hints(const char *const *lines, uint8_t n, int y)
+{
+    uint8_t i;
+    for (i = 0; i < n; i++)
+        text(lines[i], PANEL_X, y + i * 10, C_GREY);
+}
+
+static void map_footer(void)
+{
+    char buf[44];
+    char *p = buf;
+    if (world.course_set) {
+        memcpy(p, "Course: ", 8);
+        p += 8;
+        if (world.course_sx == world.sx && world.course_sy == world.sy &&
+            world.course_body < world.nbodies) {
+            game_body_name(p, world.course_body, false);
+            p += strlen(p);
+            *p++ = ' ';
+            p = fmt_ls_long(p, body_dist(&world.bodies[world.course_body]));
+        } else {
+            memcpy(p, "Sector ", 7);
+            p = fmt_uint(p + 7, world.course_sx, 1);
+            *p++ = ',';
+            p = fmt_uint(p, world.course_sy, 1);
+        }
+        *p = '\0';
+        text(buf, 2, 218, C_GREEN);
+    } else if (world.st.flags & STF_COURSE) {
+        text("Course set", 2, 218, C_GREEN);
+    }
+    if (world.log[0].text[0]) {
+        const log_line_t *l = &world.log[newest_msg_first_line()];
+        text(l->text, 0, 229, channel_color(l->channel));
+    }
+}
+
+static void render_chart(const map_view_t *mv, uint32_t now)
+{
+    static const char *const keys[6] = {
+        "ENTER course", "+/- zoom", "2nd scan", "MODE galaxy", "DEL no course",
+        "GRAPH back",
+    };
+    char buf[24];
+    char *p;
+    float scale = (float)CH_R / zoom_ls[mv->zoom < MAP_ZOOMS ? mv->zoom : 0];
+    uint8_t i, top, lv;
+    int y;
+
+    /* header */
+    p = buf;
+    memcpy(p, "Sector ", 7);
+    p = fmt_uint(p + 7, world.sx, 1);
+    *p++ = ',';
+    p = fmt_uint(p, world.sy, 1);
+    *p = '\0';
+    text(buf, 2, 2, C_CYAN);
+    text(zoom_label[mv->zoom], CH_X0 + CH_W - (int)gfx_GetStringWidth(zoom_label[mv->zoom]),
+         2, C_GREY);
+
+    /* chart */
+    gfx_SetColor(C_DIM);
+    gfx_Rectangle(CH_X0 - 1, CH_Y0 - 1, CH_W + 2, CH_H + 2);
+    gfx_SetClipRegion(CH_X0, CH_Y0, CH_X0 + CH_W, CH_Y0 + CH_H);
+    chart_edges(scale);
+    gfx_SetColor(C_PANEL);
+    gfx_Circle(CH_CX, CH_CY, CH_R / 2);
+    for (i = world.nbodies; i-- > 0;)
+        chart_body(&world.bodies[i], i, scale, i == mv->sel,
+                   world.course_set && world.course_sx == world.sx &&
+                   world.course_sy == world.sy && world.course_body == i, now);
+    chart_contacts(scale);
+    chart_ship();
+    gfx_SetClipRegion(0, 0, 320, 240);
+
+    /* body list */
+    panel_frame();
+    text("Body", PANEL_X, 16, C_GREY);
+    text("Lt-sec", 316 - (int)gfx_GetStringWidth("Lt-sec"), 16, C_GREY);
+    top = mv->sel >= LIST_ROWS ? (uint8_t)(mv->sel - LIST_ROWS + 1) : 0;
+    for (i = 0; i < LIST_ROWS && top + i < world.nbodies; i++) {
+        uint8_t b = (uint8_t)(top + i);
+        bool sel = b == mv->sel;
+        y = 28 + i * 10;
+        if (sel) {
+            gfx_SetColor(C_DKBLUE);
+            gfx_FillRectangle(PANEL_X - 1, y - 1, 320 - PANEL_X - 1, 10);
+        }
+        game_body_name(buf, b, true);
+        text(buf, PANEL_X, y, sel ? C_WHITE : C_GREY);
+        p = fmt_ls_short(buf, body_dist(&world.bodies[b]));
+        *p = '\0';
+        text(buf, 316 - (int)gfx_GetStringWidth(buf), y, sel ? C_WHITE : C_GREY);
+    }
+    if (!world.nbodies)
+        text("Deep space", PANEL_X, 28, C_DIM);
+    if (mv->sel < world.nbodies) {
+        p = fmt_ls_long(buf, body_dist(&world.bodies[mv->sel]));
+        *p = '\0';
+        text(buf, PANEL_X, 122, C_YELLOW);
+    }
+
+    /* sensors */
+    lv = LEVEL_MAX;
+    for (i = 0; i < world.power.n; i++)
+        if (world.power.sys[i].system == SYS_SENSORS)
+            lv = world.power.sys[i].level;
+    text("Sensors", PANEL_X, 134, C_CYAN);
+    bar(PANEL_X + 60, 134, 48, (uint8_t)(lv * 10u), C_CYAN);
+    text("<-/-> power", PANEL_X, 144, C_DIM);
+    key_hints(keys, 6, 156);
+    map_footer();
+}
+
+#define GX_CELL 13
+#define GX_N    15            /* cells per side, odd: cursor in the middle */
+#define GX_X0   4
+#define GX_Y0   14
+
+static void render_galaxy(const map_view_t *mv, uint32_t now)
+{
+    static const char *const keys[5] = {
+        "ENTER course", "arrows move", "2nd scan", "MODE chart", "GRAPH back",
+    };
+    char buf[24];
+    char *p;
+    int i, j;
+    const scan_cell_t *c;
+
+    text("Galaxy", 2, 2, C_CYAN);
+    for (j = 0; j < GX_N; j++) {
+        for (i = 0; i < GX_N; i++) {
+            int sx = (int)mv->gx + i - GX_N / 2, sy = (int)mv->gy + GX_N / 2 - j;
+            int x = GX_X0 + i * GX_CELL, y = GX_Y0 + j * GX_CELL;
+            if (sx < 0 || sy < 0 || sx >= GALAXY_SIZE || sy >= GALAXY_SIZE)
+                continue;
+            c = game_scan((uint8_t)sx, (uint8_t)sy);
+            gfx_SetColor(c && (c->flags & SCAN_VISITED) ? C_DKBLUE : C_PANEL);
+            gfx_FillRectangle(x + 1, y + 1, GX_CELL - 1, GX_CELL - 1);
+            if (c && (c->flags & SCAN_KNOWN)) {
+                if (c->stars) {
+                    gfx_SetColor(C_YELLOW);
+                    gfx_FillRectangle(x + 2, y + 2, 3, 3);
+                }
+                if (c->stations) {
+                    gfx_SetColor(C_CYAN);
+                    gfx_Rectangle(x + 7, y + 2, 4, 4);
+                }
+                if (c->hostiles) {
+                    gfx_SetColor(C_RED);
+                    gfx_FillRectangle(x + 2, y + 8, c->hostiles > 3 ? 9 : c->hostiles * 3, 3);
+                }
+            }
+            if (sx == world.sx && sy == world.sy) {
+                gfx_SetColor(C_WHITE);
+                gfx_Rectangle(x, y, GX_CELL + 1, GX_CELL + 1);
+            }
+            if (world.course_set && sx == world.course_sx && sy == world.course_sy &&
+                (now & 256)) {
+                gfx_SetColor(C_GREEN);
+                gfx_Rectangle(x + 1, y + 1, GX_CELL - 1, GX_CELL - 1);
+            }
+        }
+    }
+    i = GX_X0 + (GX_N / 2) * GX_CELL;
+    j = GX_Y0 + (GX_N / 2) * GX_CELL;
+    gfx_SetColor(C_YELLOW);
+    gfx_Rectangle(i - 1, j - 1, GX_CELL + 3, GX_CELL + 3);
+
+    panel_frame();
+    p = buf;
+    p = fmt_uint(p, mv->gx, 1);
+    *p++ = ',';
+    p = fmt_uint(p, mv->gy, 1);
+    *p = '\0';
+    text(buf, PANEL_X, 16, C_WHITE);
+    c = game_scan(mv->gx, mv->gy);
+    if (!c || !(c->flags & SCAN_KNOWN)) {
+        text("No scan data", PANEL_X, 30, C_DIM);
+    } else {
+        p = buf;
+        memcpy(p, "Vex      ", 9);
+        p = fmt_uint(p + 9, c->hostiles, 1);
+        *p = '\0';
+        text(buf, PANEL_X, 30, c->hostiles ? C_RED : C_GREY);
+        p = buf;
+        memcpy(p, "Stations ", 9);
+        p = fmt_uint(p + 9, c->stations, 1);
+        *p = '\0';
+        text(buf, PANEL_X, 42, C_CYAN);
+        p = buf;
+        memcpy(p, "Stars    ", 9);
+        p = fmt_uint(p + 9, c->stars, 1);
+        *p = '\0';
+        text(buf, PANEL_X, 54, C_YELLOW);
+    }
+    if (mv->gx == world.sx && mv->gy == world.sy)
+        text("You are here", PANEL_X, 70, C_GREEN);
+    else {
+        /* straight-line distance in sectors (65536 ls each) */
+        int dx = (int)mv->gx - world.sx, dy = (int)mv->gy - world.sy;
+        float d = sqrtf((float)(dx * dx + dy * dy));
+        p = buf;
+        p = fmt_tenths(p, (uint32_t)(d * 10.0f + 0.5f));
+        memcpy(p, " sectors", 8);
+        p[8] = '\0';
+        text(buf, PANEL_X, 70, C_GREY);
+    }
+    key_hints(keys, 5, 162);
+    map_footer();
+}
+
+void render_map(const map_view_t *mv, uint32_t now)
+{
+    frame_begin();
+    if (mv->mode == MAP_GALAXY)
+        render_galaxy(mv, now);
+    else
+        render_chart(mv, now);
+    frame_end();
+}
+
+/* ---- [trace] power management ---------------------------------------- */
+
+static uint8_t supply_color(uint8_t pct)
+{
+    return pct >= 100 ? C_GREEN : pct >= 50 ? C_YELLOW : C_RED;
+}
+
+void render_power(uint8_t sel, uint32_t now)
+{
+    const msg_power_t *pw = &world.power;
+    char buf[40];
+    char *p;
+    uint8_t i;
+
+    frame_begin();
+    text("POWER", 4, 3, C_CYAN);
+    gfx_SetColor(C_DKCYAN);
+    gfx_HorizLine(0, 13, 320);
+    if (!world.have_power) {
+        text_center("Waiting for the power report...", 100, C_GREY);
+        frame_end();
+        return;
+    }
+
+    p = buf;
+    memcpy(p, "Generators ", 11);
+    p = fmt_tenths(p + 11, pw->gen);
+    memcpy(p, " of ", 4);
+    p = fmt_tenths(p + 4, pw->gen_max);
+    memcpy(p, " PU/s", 5);
+    p[5] = '\0';
+    text(buf, 4, 20, pw->gen < pw->gen_max ? C_ORANGE : C_GREEN);
+
+    p = buf;
+    memcpy(p, "Demand ", 7);
+    p = fmt_tenths(p + 7, pw->demand);
+    memcpy(p, " PU/s", 5);
+    p[5] = '\0';
+    text(buf, 4, 31, pw->demand > pw->gen ? C_RED : C_GREY);
+
+    text("Energy", 4, 42, C_GREY);
+    bar(84, 42, 120, pw->cap_max ? (uint8_t)((uint32_t)pw->cap * 100u / pw->cap_max) : 0,
+        C_YELLOW);
+    p = fmt_u32(buf, pw->cap / 10u);
+    *p++ = '/';
+    p = fmt_u32(p, pw->cap_max / 10u);
+    memcpy(p, " PU", 3);
+    p[3] = '\0';
+    text(buf, 212, 42, C_GREY);
+
+    if (world.st.flags & STF_BROWNOUT)
+        text_center("Low power: lower some levels", 56, (now & 512) ? C_RED : C_ORANGE);
+    else if (pw->demand > pw->gen)
+        text_center("Running on stored energy", 56, C_YELLOW);
+    else
+        text_center("Supply OK", 56, C_DKGREEN);
+
+    text("System", 4, 70, C_DIM);
+    text("Level", 76, 70, C_DIM);
+    text("Use", 220 - (int)gfx_GetStringWidth("Use"), 70, C_DIM);
+    text("Supply", 312 - (int)gfx_GetStringWidth("Supply"), 70, C_DIM);
+    for (i = 0; i < NSYSTEMS; i++) {
+        const wire_system_t *s = NULL;
+        uint8_t k, lv, col;
+        int y = 82 + i * 16;
+        bool fixed = i == SYS_LIFE;
+
+        for (k = 0; k < pw->n; k++)
+            if (pw->sys[k].system == i)
+                s = &pw->sys[k];
+        if (i == sel) {
+            gfx_SetColor(C_DKBLUE);
+            gfx_FillRectangle(1, y - 3, 318, 14);
+            gfx_SetColor(C_CYAN);
+            gfx_Rectangle(1, y - 3, 318, 14);
+        }
+        text(system_names[i], 4, y, i == sel ? C_WHITE : C_GREY);
+        lv = s ? s->level : LEVEL_MAX;
+        for (k = 0; k < LEVEL_MAX; k++) {
+            col = k < lv ? (fixed ? C_DIM : lv <= 3 ? C_ORANGE : C_CYAN) : C_PANEL;
+            gfx_SetColor(col);
+            gfx_FillRectangle(76 + k * 8, y, 7, 7);
+        }
+        if (!s)
+            continue;
+        p = fmt_tenths(buf, s->draw);
+        *p = '\0';
+        text(buf, 220 - (int)gfx_GetStringWidth(buf), y, C_WHITE);
+        p = fmt_uint(buf, s->supplied, 1);
+        *p++ = '%';
+        *p = '\0';
+        text(buf, 304 - (int)gfx_GetStringWidth(buf), y,
+             s->draw ? supply_color(s->supplied) : C_DIM);
+    }
+    text("UP/DOWN select   LEFT/RIGHT level", 4, 204, C_DIM);
+    text("ENTER all to full  DEL full stop", 4, 214, C_DIM);
+    text("TRACE back  GRAPH map", 4, 224, C_DIM);
+    frame_end();
+}
+
+/* ---- [y=] station supplies ------------------------------------------ */
+
+/* Mass as "60 kg" below a tonne, else "1.2 t". */
+static char *fmt_mass(char *p, uint32_t kg)
+{
+    if (kg < 1000u) {
+        p = fmt_u32(p, kg);
+        memcpy(p, " kg", 3);
+        return p + 3;
+    }
+    p = fmt_tenths(p, (kg + 50u) / 100u);
+    memcpy(p, " t", 2);
+    return p + 2;
+}
+
+void render_market(uint8_t sel, uint32_t now)
+{
+    const msg_market_t *mk = &world.market;
+    char buf[44];
+    char *p;
+    uint8_t i;
+    int y;
+
+    frame_begin();
+    p = buf;
+    memcpy(p, "SUPPLIES", 8);
+    p += 8;
+    if (world.have_market && mk->station != STATION_NONE && mk->station < world.nbodies) {
+        memcpy(p, " - ", 3);
+        game_body_name(p + 3, mk->station, false);
+    } else {
+        *p = '\0';
+    }
+    text(buf, 4, 3, C_CYAN);
+    p = fmt_u32(buf, world.credits);
+    memcpy(p, " credits", 8);
+    p[8] = '\0';
+    text(buf, 316 - (int)gfx_GetStringWidth(buf), 3, C_GREEN);
+    gfx_SetColor(C_DKCYAN);
+    gfx_HorizLine(0, 13, 320);
+    if (!world.have_market) {
+        text_center("Contacting the station...", 100, C_GREY);
+        frame_end();
+        return;
+    }
+
+    /* the hold */
+    if (!mk->hold_kg) {
+        text("No cargo hold: fit one in the shipyard", 4, 20, C_ORANGE);
+    } else {
+        p = buf;
+        memcpy(p, "Hold ", 5);
+        p = fmt_mass(p + 5, mk->cargo_kg);
+        memcpy(p, " of ", 4);
+        p = fmt_mass(p + 4, mk->hold_kg);
+        *p = '\0';
+        text(buf, 4, 20, C_GREY);
+        bar(196, 20, 120, (uint8_t)(mk->cargo_kg >= mk->hold_kg ? 100u
+                                    : (mk->cargo_kg * 100u) / mk->hold_kg), C_YELLOW);
+    }
+
+    text("Item", 4, 38, C_DIM);
+    text("Each", 148, 38, C_DIM);
+    text("Price", 212, 38, C_DIM);
+    text("Held", 316 - (int)gfx_GetStringWidth("Held"), 38, C_DIM);
+    for (i = 0; i < mk->count; i++) {
+        const market_item_t *it = &mk->items[i];
+        y = 52 + i * 14;
+        if (i == sel) {
+            gfx_SetColor(C_DKBLUE);
+            gfx_FillRectangle(1, y - 3, 318, 14);
+            gfx_SetColor(C_CYAN);
+            gfx_Rectangle(1, y - 3, 318, 14);
+        }
+        text(it->name, 4, y, i == sel ? C_WHITE : C_GREY);
+        p = fmt_mass(buf, it->mass_kg);
+        *p = '\0';
+        text(buf, 148, y, C_GREY);
+        p = fmt_u32(buf, it->price);
+        memcpy(p, " cr", 3);
+        p[3] = '\0';
+        text(buf, 212, y, C_GREY);
+        p = fmt_u32(buf, it->have);
+        *p = '\0';
+        text(buf, 316 - (int)gfx_GetStringWidth(buf), y, it->have ? C_WHITE : C_DIM);
+    }
+    if (!mk->count)
+        text("Nothing for sale here.", 4, 52, C_DIM);
+
+    /* the selected item: what you can still buy, and the buy-back price */
+    if (sel < mk->count) {
+        const market_item_t *it = &mk->items[sel];
+        y = 60 + mk->count * 14;
+        p = buf;
+        memcpy(p, "You can buy ", 12);
+        p = fmt_u32(p + 12, it->max_buy);
+        memcpy(p, " more.", 6);
+        p[6] = '\0';
+        text(buf, 4, y, it->max_buy ? C_GREY : C_DIM);
+        p = buf;
+        memcpy(p, "The station pays ", 17);
+        p = fmt_u32(p + 17, it->sell);
+        memcpy(p, " cr each.", 9);
+        p[9] = '\0';
+        text(buf, 4, y + 10, C_DIM);
+    }
+    if (mk->text[0])
+        text_center(mk->text, 180, mk->text[0] == 'B' || mk->text[0] == 'S'
+                                       ? C_GREEN : C_ORANGE);
+    text("RIGHT buy 1    LEFT sell 1", 4, 204, C_DIM);
+    text("ENTER buy max  DEL sell all", 4, 214, C_DIM);
+    text("WINDOW refit ship   Y=/CLEAR back", 4, 224, C_DIM);
+    (void)now;
+    frame_end();
+}
+
+/* ---- title ---------------------------------------------------------- */
+
+/* Logo glyph strokes on a 4 x 8 grid (x0,y0,x1,y1 per stroke). */
+static const uint8_t g_E[] = {4, 0, 0, 0, 0, 0, 0, 6, 0, 6, 4, 6, 0, 3, 3, 3};
+static const uint8_t g_x[] = {0, 2, 4, 6, 4, 2, 0, 6};
+static const uint8_t g_p[] = {0, 2, 0, 8, 0, 2, 3, 2, 3, 2, 4, 3, 4, 3, 4, 5, 4, 5, 3, 6, 3, 6, 0, 6};
+static const uint8_t g_a[] = {0, 2, 4, 2, 4, 2, 4, 6, 4, 6, 0, 6, 0, 6, 0, 4, 0, 4, 4, 4};
+static const uint8_t g_n[] = {0, 2, 0, 6, 0, 2, 3, 2, 3, 2, 4, 3, 4, 3, 4, 6};
+static const uint8_t g_C[] = {4, 0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 5, 0, 5, 1, 6, 1, 6, 4, 6};
+
+static void glyph(const uint8_t *g, uint8_t nbytes, int ox, int oy, uint8_t sc,
+                  uint8_t color)
+{
+    uint8_t i;
+    int8_t t;
+    gfx_SetColor(color);
+    for (i = 0; i + 3 < nbytes; i += 4) {
+        int x0 = ox + g[i] * sc, y0 = oy + g[i + 1] * sc;
+        int x1 = ox + g[i + 2] * sc, y1 = oy + g[i + 3] * sc;
+        for (t = -1; t <= 1; t++) {
+            gfx_Line(x0 + t, y0, x1 + t, y1);
+            gfx_Line(x0, y0 + t, x1, y1 + t);
+        }
+    }
+}
+
+static void draw_logo(int y, uint32_t t)
+{
+    const uint8_t sc = 7;
+    int x = 26;
+    uint8_t cyan = C_CYAN, orange = (t & 512) ? C_ORANGE : C_YELLOW;
+
+    glyph(g_E, sizeof g_E, x, y, sc, cyan);     x += 4 * sc + 12;
+    glyph(g_x, sizeof g_x, x, y, sc, cyan);     x += 4 * sc + 12;
+    glyph(g_p, sizeof g_p, x, y, sc, cyan);     x += 4 * sc + 12;
+    glyph(g_a, sizeof g_a, x, y, sc, cyan);     x += 4 * sc + 12;
+    glyph(g_n, sizeof g_n, x, y, sc, cyan);     x += 4 * sc + 12;
+    glyph(g_C, sizeof g_C, x, y, sc, orange);   x += 4 * sc + 12;
+    glyph(g_E, sizeof g_E, x, y, sc, orange);
+}
+
+void render_title(uint8_t sel, uint8_t nassets, uint32_t t)
+{
+    static const char *const items[2] = {
+        "1  Connect to server",
+        "2  Quit",
+    };
+    uint8_t i;
+    uint8_t ship_h = (uint8_t)(t >> 5);
+    int sx, sy;
+
+    frame_begin();
+    draw_starfield(0xE0CEu, (int16_t)(t >> 2), 0, 240);
+
+    /* a planet rising at the bottom with an atmosphere rim */
+    gfx_SetColor(C_DKBLUE);
+    gfx_FillCircle(290, 330, 120);
+    gfx_SetColor(C_BLUE);
+    gfx_Circle(290, 330, 120);
+    gfx_SetColor(C_LTBLUE);
+    gfx_Circle(290, 330, 122);
+
+    /* orbit ellipse + a ship circling the logo */
+    gfx_SetColor(C_DKPURPLE);
+    gfx_Ellipse(160, 62, 128, 40);
+    sx = 160 + ((icos8(ship_h) * 128) >> 7);
+    sy = 62 + ((isin8(ship_h) * 40) >> 7);
+    draw_ship(1, sx, sy, (uint8_t)(ship_h + 64), true, true, t);
+
+    draw_logo(28, t);
+    gfx_SetColor(C_DKCYAN);
+    gfx_HorizLine(26, 96, 268);
+    text_center("deep space combat & exploration", 102, C_GREY);
+
+    for (i = 0; i < 2; i++) {
+        int y = 140 + i * 16;
+        if (i == sel) {
+            gfx_SetColor(C_DKBLUE);
+            gfx_FillRectangle(70, y - 4, 180, 15);
+            gfx_SetColor(C_CYAN);
+            gfx_Rectangle(70, y - 4, 180, 15);
+        }
+        text(items[i], 84, y, i == sel ? C_WHITE : C_GREY);
+    }
+    text_center("arrows + ENTER, or 1/2", 196, C_GREY);
+    if (nassets) {
+        char buf[24];
+        char *p = fmt_uint(buf, nassets, 1);
+        memcpy(p, " custom assets", 15);
+        text_center(buf, 212, C_DKGREEN);
+    }
+    text("proto " XSTR(PROTO_MAJOR) "." XSTR(PROTO_MINOR), 2, 230, C_DIM);
+    text_center("CLEAR quits", 230, C_GREY);
+    frame_end();
+}
+
+/* ---- connect / handshake / notices ---------------------------------- */
+
+static void field_box(int y, const char *label, const char *value, bool active,
+                      uint32_t t)
+{
+    int w;
+    text(label, 24, y, active ? C_CYAN : C_GREY);
+    gfx_SetColor(active ? C_DKBLUE : C_PANEL);
+    gfx_FillRectangle(24, y + 11, 272, 16);
+    gfx_SetColor(active ? C_CYAN : C_DIM);
+    gfx_Rectangle(24, y + 11, 272, 16);
+    text(value, 30, y + 15, C_WHITE);
+    if (active && (t & 256)) {
+        w = (int)gfx_GetStringWidth(value);
+        gfx_SetColor(C_YELLOW);
+        gfx_FillRectangle(30 + w, y + 14, 2, 10);
+    }
+}
+
+void render_set_palette(uint8_t first, uint8_t count, const uint8_t *rgb)
+{
+    unsigned i;
+    for (i = 0; i < count && first + i < 256u; i++, rgb += 3)
+        gfx_palette[first + i] = gfx_RGBTo1555(rgb[0], rgb[1], rgb[2]);
+}
+
+void render_servers(const char servers[][SAVE_SERVER_MAX + 1], uint8_t n, uint8_t sel,
+                    const char *status, uint32_t t)
+{
+    uint8_t i;
+
+    frame_begin();
+    draw_starfield(0xC0DEu, (int16_t)(t >> 3), 0, 240);
+    gfx_SetTextScale(2, 2);
+    text_center("SERVERS", 12, C_CYAN);
+    gfx_SetTextScale(1, 1);
+    text(n ? "Recent servers" : "No servers yet", 24, 40, C_GREY);
+    for (i = 0; i <= n; i++) {
+        int y = 54 + i * 20;
+        bool hi = i == sel;
+        gfx_SetColor(hi ? C_DKBLUE : C_PANEL);
+        gfx_FillRectangle(24, y, 272, 16);
+        gfx_SetColor(hi ? C_CYAN : C_DIM);
+        gfx_Rectangle(24, y, 272, 16);
+        if (i < n) {
+            char line[44];
+            size_t len = strlen(servers[i]);
+            if (len > 34) {             /* 8 px font, 272 px box: keep the end */
+                memcpy(line, "...", 3);
+                memcpy(line + 3, servers[i] + len - 31, 32);
+            } else {
+                memcpy(line, servers[i], len + 1);
+            }
+            text(line, 30, y + 4, hi ? C_WHITE : C_GREY);
+        } else {
+            text("+ New server", 30, y + 4, hi ? C_YELLOW : C_GREY);
+        }
+    }
+    text("UP/DOWN: choose   ENTER: select", 24, 170, C_DIM);
+    text(sel < n ? "DEL: forget   CLEAR: back" : "CLEAR: back", 24, 182, C_DIM);
+    if (status && status[0])
+        text_center(status, 202, C_YELLOW);
+    frame_end();
+}
+
+void render_connect(const char *host, const char *port, const char *name, uint8_t field,
+                    uint8_t mode, const char *status, uint32_t t)
+{
+    static const char *const modes[3] = {"ABC", "abc", "123"};
+
+    frame_begin();
+    draw_starfield(0xC0DEu, (int16_t)(t >> 3), 0, 240);
+    gfx_SetTextScale(2, 2);
+    text_center("CONNECT", 12, C_CYAN);
+    gfx_SetTextScale(1, 1);
+
+    field_box(38, "Server host or address", host, field == 0, t);
+    field_box(74, "Port", port, field == 1, t);
+    field_box(110, "Callsign (1-16 chars)", name, field == 2, t);
+
+    text("Input mode:", 24, 150, C_GREY);
+    text(modes[mode], 120, 150, C_YELLOW);
+    text("ALPHA: switch mode   DEL: erase", 24, 164, C_DIM);
+    text("UP/DOWN: field   CLEAR: clear/back", 24, 176, C_DIM);
+    text("ENTER: connect", 24, 188, C_DIM);
+    if (status && status[0])
+        text_center(status, 204, C_RED);
+    frame_end();
+}
+
+void render_popup(const char *title, const char *body, uint32_t t)
+{
+    char *p = (char *)body;   /* split in place (popup_text): no 600-byte copy */
+    int y = 52;
+
+    (void)t;
+    frame_begin();
+    gfx_SetColor(C_PANEL);
+    gfx_FillRectangle(12, 16, 296, 208);
+    gfx_SetColor(C_CYAN);
+    gfx_Rectangle(12, 16, 296, 208);
+    gfx_Rectangle(14, 18, 292, 204);
+    text_center(title, 28, C_YELLOW);
+    gfx_SetColor(C_DIM);
+    gfx_HorizLine(24, 42, 272);
+    /* paragraphs split on '\n', each word-wrapped to 34 columns */
+    while (*p && y < 196) {
+        char *nl = strchr(p, '\n');
+        uint8_t rows;
+        if (nl)
+            *nl = '\0';
+        rows = text_wrap(p, 24, y, 34, C_WHITE, (uint8_t)((196 - y) / 10));
+        y += rows * 10 + 6;
+        if (!nl)
+            break;
+        *nl = '\n';
+        p = nl + 1;
+    }
+    text_center("ENTER: OK", 206, C_GREEN);
+    frame_end();
+}
+
+void render_handshake(const char *host, uint16_t port, uint8_t step,
+                      const char *detail, uint32_t t)
+{
+    static const char *const steps[4] = {
+        "Start lwIP network stack",
+        "USB link + DHCP lease",
+        "Open TCP connection",
+        "Protocol handshake",
+    };
+    char buf[48];
+    char *p;
+    uint8_t i;
+    size_t n;
+
+    frame_begin();
+    draw_starfield(0xC0DEu, (int16_t)(t >> 2), 0, 240);
+    gfx_SetTextScale(2, 2);
+    text_center("HAILING", 12, C_CYAN);
+    gfx_SetTextScale(1, 1);
+
+    n = strlen(host);
+    if (n > 30) n = 30;
+    memcpy(buf, host, n);
+    p = buf + n;
+    *p++ = ':';
+    p = fmt_uint(p, port, 1);
+    *p = '\0';
+    text_center(buf, 40, C_WHITE);
+
+    for (i = 0; i < 4; i++) {
+        int y = 70 + i * 18;
+        uint8_t color = i < step ? C_GREEN : i == step ? C_YELLOW : C_DIM;
+        gfx_SetColor(color);
+        if (i < step)
+            gfx_FillRectangle(40, y, 8, 8);
+        else if (i == step && (t & 256))
+            gfx_FillRectangle(41, y + 1, 6, 6);
+        gfx_Rectangle(40, y, 8, 8);
+        text(steps[i], 56, y, color);
+    }
+    if (detail && detail[0])
+        text_center(detail, 160, C_GREY);
+    text_center("CLEAR cancels", 220, C_DIM);
+    frame_end();
+}
+
+void render_notice(const char *title, const char *line1, const char *line2,
+                   const char *hint)
+{
+    frame_begin();
+    draw_starfield(0xDEADu, 0, 0, 240);
+    gfx_SetTextScale(2, 2);
+    text_center(title, 60, C_ORANGE);
+    gfx_SetTextScale(1, 1);
+    {
+        uint8_t rows = 0;
+        if (line1)
+            rows = text_center_wrap(line1, 100, C_WHITE, 3);
+        if (line2)
+            text_center_wrap(line2, 104 + rows * 10, C_GREY, 4);
+    }
+    if (hint) text_center(hint, 200, C_DIM);
+    frame_end();
+}

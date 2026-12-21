@@ -1,0 +1,120 @@
+"""Write a realistic server->client byte stream: catalog, the test asset
+pack (manifest + chunked upload), launch, sprites, combat, power, long-range scan, then a
+course that engages warp and crosses a sector edge."""
+import struct
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(Path.home() / "Repositories/expance-server"))
+sys.path.insert(0, str(HERE.parent))
+from expance_server import protocol as P, ships as SH, session as SS  # noqa: E402
+from expance_server.galaxy import LS, SECTOR_HALF, Galaxy  # noqa: E402
+from expance_server.sim import Sim  # noqa: E402
+from expance_server.protocol import Controls  # noqa: E402
+import mkassets  # noqa: E402
+
+out = sys.stdout.buffer
+tpl = SH.TEMPLATES[int(sys.argv[1]) if len(sys.argv) > 1 else 0]
+sim = Sim(Galaxy(7470), training_drones=True)
+pid = sim.add_player("Host")
+for m in ([P.Welcome(P.PROTO_MAJOR, P.PROTO_MINOR, pid, 10, 0, "hi"), sim.palette_msg(pid)]
+          + SS.catalog_msgs(None)):
+    out.write(P.encode(m))
+st = SH.validate(tpl.design)
+out.write(P.encode(SS.design_result(0, True, st, st.price, SH.START_CREDITS, "Design OK.")))
+
+# the test asset pack, as the client would upload it
+pack = mkassets.build()
+pos, manifest = len(mkassets.MAGIC), []
+while pos < len(pack):
+    tag, ln = struct.unpack_from("<BH", pack, pos)
+    value = pack[pos + 3:pos + 3 + ln]
+    pos += 3 + ln
+    manifest.append((tag, value[0]))
+if sim.set_manifest(pid, manifest):
+    out.write(P.encode(P.Notice(0, SS.CUSTOM_ASSETS_TITLE, SS.CUSTOM_ASSETS_NOTICE.format(who=SS.SHARED_LINE, site=SS.NO_SITE))))
+pos = len(mkassets.MAGIC)
+while pos < len(pack):                   # then every asset, in chunks
+    tag, ln = struct.unpack_from("<BH", pack, pos)
+    value = pack[pos + 3:pos + 3 + ln]
+    pos += 3 + ln
+    for ch in P.Asset.chunks(tag, value):
+        problem = sim.asset_chunk(pid, ch)
+    assert problem is None, (tag, problem)
+    if tag == P.AssetTag.PALETTE:
+        out.write(P.encode(sim.palette_msg(pid)))
+    out.write(P.encode(P.AssetResult(tag, 1, "Asset accepted.")))
+
+sim.launch(pid, tpl.design)
+
+
+def tick(controls=0, frames=True):
+    sim.set_input(pid, 0, int(controls))
+    sim.step()
+    for m in sim.drain(pid):
+        out.write(P.encode(m))
+    if frames:
+        out.write(P.encode(sim.status_msg(pid)))
+        for m in sim.view_msgs(pid):
+            out.write(P.encode(m))
+
+
+sim.action(pid, P.Action.NEXT_TARGET)
+for _ in range(3):
+    sim.action(pid, P.Action.SPEED_UP)
+for t in range(600):
+    if t == 200:
+        sim.action(pid, P.Action.NEXT_WEAPON)
+    if t % 100 == 50:
+        sim.action(pid, P.Action.TOGGLE_CAMERA)
+    if t == 300:
+        sim.set_power(pid, P.System.SHIELDS, 4)
+    tick(Controls.FIRE | (Controls.YAW_LEFT if t % 40 < 10 else 0))
+    if t % 5 == 0:
+        out.write(P.encode(sim.contacts_msg(pid)))
+    if t % 50 == 0:
+        out.write(P.encode(sim.power_msg(pid)))
+sim.request_scan(pid)
+out.write(P.encode(sim.sector_msg(pid)))
+
+# dock and trade at the station: MARKET answers (refused in space, then buys)
+out.write(P.encode(sim.trade(pid, 1, 5)))
+s = sim.ships[pid]
+_info, _idx, _station = sim.galaxy.nearest_station(s.sx, s.sy)
+s.pos = (_station.pos[0] + _station.radius + 100, _station.pos[1], _station.pos[2])
+s.vel, s.set_speed, s.course = (0.0, 0.0, 0.0), 0.0, None
+sim.action(pid, P.Action.DOCK_ORBIT)        # [y=]: dock
+tick()
+for item, n in ((0, 0), (1, 5), (1, -2), (1, 30000), (7, 1)):
+    out.write(P.encode(sim.trade(pid, item, n)))
+tick()
+sim.action(pid, P.Action.SPEED_UP)          # undock
+
+# [y=] near a planet: orbit (STATUS flag 0x40), a few seconds, then leave
+_pl = next(b for b in sim.galaxy.sector(s.sx, s.sy).bodies if b.kind == P.BodyKind.PLANET)
+s.pos = (_pl.pos[0] + 3 * _pl.radius, _pl.pos[1], _pl.pos[2])
+s.vel, s.set_speed = (0.0, 0.0, 0.0), 0.0
+sim.action(pid, P.Action.DOCK_ORBIT)
+assert s.orbit is not None
+for _ in range(30):
+    tick()
+sim.action(pid, P.Action.DOCK_ORBIT)
+
+# a long course: warp, sector crossing, sprites along the way
+# fixture: start the cruise 600 ls short of the +x edge so warp 2 gets there
+s = sim.ships[pid]
+sx, sy = s.sx, s.sy
+s.pos = (SECTOR_HALF - 600 * LS, 0.0, 0.0)
+sim.set_course(pid, sx + 1, sy, 0xFF)
+for t in range(30000):
+    tick(frames=t % 20 == 0)
+    if t % 200 == 0:
+        out.write(P.encode(sim.power_msg(pid)))
+        out.write(P.encode(sim.contacts_msg(pid)))
+    if (s.sx, s.sy) != (sx, sy):
+        for _ in range(30):  # a few full frames in the new sector
+            tick()
+        break
+else:
+    sys.exit("gen_stream: the course never left the home sector")

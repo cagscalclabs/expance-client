@@ -1,0 +1,190 @@
+#include "sprites.h"
+
+#include <string.h>
+
+#include <fileioc.h>
+#include <graphx.h>
+#ifdef EXPANCE_PROBE
+#include <debug.h>
+#include <ti/vars.h>
+#endif
+
+typedef struct {
+    uint16_t base, len;
+    uint8_t  w, h, flags;
+    bool     loaded;
+} slot_t;
+
+/* The pool lives in a temporary RAM AppVar (SPRITE_APPVAR), not in .bss:
+ * the toolchain's .bss/heap window is shared with lwIP's 24 KB heap. The OS
+ * moves RAM variables when any is created, resized, deleted or archived
+ * (EXPSAVE is archived mid-session), so no pointer into it is kept: every
+ * access reopens it ("r" to read, "r+" to write) and asks for the data
+ * pointer afresh. */
+static slot_t  slots[SPRITE_SLOTS];
+static bool    pool_ready;
+
+void sprites_reset(void)
+{
+    memset(slots, 0, sizeof slots);
+}
+
+bool sprites_open(void)
+{
+    uint8_t h;
+    sprites_reset();
+    pool_ready = false;
+    h = ti_Open(SPRITE_APPVAR, "w");            /* replaces a stale one */
+    if (!h)
+        return false;
+    pool_ready = ti_Resize(SPRITE_POOL, h) == (int)SPRITE_POOL;
+#ifdef EXPANCE_PROBE
+    {
+        void *f;
+        dbg_printf("sprites_open: h=%u ready=%u size=%u free=%lu\n", h, pool_ready,
+                   ti_GetSize(h), (unsigned long)os_MemChk(&f));
+    }
+#endif
+    ti_Close(h);
+    if (!pool_ready)
+        ti_Delete(SPRITE_APPVAR);
+    return pool_ready;
+}
+
+void sprites_close(void)
+{
+    sprites_reset();
+    if (pool_ready)
+        ti_Delete(SPRITE_APPVAR);
+    pool_ready = false;
+}
+
+/* Is data[0..len) a colour table and exactly h well-formed rows no wider
+ * than w, every pixel value inside the table? Run once per sprite so the
+ * assembly blitter can trust the bytes. */
+static bool rle_ok(const uint8_t *p, uint16_t len, uint8_t w, uint8_t h)
+{
+    const uint8_t *end = p + len;
+    uint8_t ncol, y;
+
+    if (len < 1)
+        return false;
+    ncol = *p++;
+    if (ncol < 1 || ncol > SPRITE_COLORS || (unsigned)(end - p) < ncol)
+        return false;
+    p += ncol;
+    for (y = 0; y < h; y++) {
+        uint8_t nseg;
+        unsigned x = 0;
+        if (p >= end)
+            return false;
+        nseg = *p++;
+        while (nseg--) {
+            uint8_t code, n;
+            if (end - p < 2)
+                return false;
+            x += p[0];
+            code = p[1];
+            p += 2;
+            n = code & 0x7F;
+            if (!n)
+                return false;
+            x += n;
+            if (x > w)
+                return false;
+            if (code & 0x80) {
+                if (p >= end || *p >= ncol)
+                    return false;
+                p++;
+            } else {
+                uint8_t nb = (uint8_t)((n + 1) >> 1), i;
+                if ((unsigned)(end - p) < nb)
+                    return false;
+                for (i = 0; i < nb; i++) {
+                    uint8_t b = p[i];
+                    if ((b >> 4) >= ncol)
+                        return false;
+                    /* an odd count's last low nibble is padding (0) */
+                    if ((i + 1 < nb || !(n & 1)) && (b & 15) >= ncol)
+                        return false;
+                    if (i + 1 == nb && (n & 1) && (b & 15))
+                        return false;
+                }
+                p += nb;
+            }
+        }
+    }
+    return p == end;
+}
+
+void sprites_receive(const msg_sprite_t *m)
+{
+    uint16_t lo = (uint16_t)(m->base + m->at);
+    uint16_t hi = (uint16_t)(lo + m->n);       /* <= SPRITE_POOL (checked) */
+    uint8_t i, h;
+    slot_t *s = &slots[m->slot];
+
+    if (!pool_ready)
+        return;
+    h = ti_Open(SPRITE_APPVAR, "r+");
+    if (!h) {                                   /* deleted under us: start over */
+        sprites_reset();
+        return;
+    }
+
+    /* any sprite whose bytes this chunk overwrites is gone */
+    for (i = 0; i < SPRITE_SLOTS; i++) {
+        slot_t *o = &slots[i];
+        if (o->loaded && o->base < hi && lo < (uint16_t)(o->base + o->len))
+            o->loaded = false;
+    }
+    s->loaded = false;
+    s->base = m->base;
+    s->len = m->len;
+    s->w = m->w;
+    s->h = m->h;
+    s->flags = m->flags;
+    /* the data pointer is at the handle's offset: seek to the sprite first */
+    if (ti_Seek(lo, SEEK_SET, h) != EOF && ti_Write(m->data, m->n, 1, h) == 1 &&
+        (uint32_t)m->at + m->n == m->len && ti_Seek(m->base, SEEK_SET, h) != EOF)
+        s->loaded = rle_ok((const uint8_t *)ti_GetDataPtr(h), m->len, m->w, m->h);
+    ti_Close(h);
+}
+
+void sprites_draw(uint8_t slot, int x, int y)
+{
+    const slot_t *s;
+    uint8_t shift, h;
+    int size;
+
+    if (slot >= SPRITE_SLOTS)
+        return;
+    s = &slots[slot];
+    if (!s->loaded)
+        return;
+    shift = (uint8_t)((s->flags >> SPRITE_SCALE_SHIFT) & 3u);
+    /* wholly off the viewport: nothing to do */
+    size = (int)s->w << shift;
+    if (x >= VIEW_W || y >= VIEW_H || x + size <= 0 || y + ((int)s->h << shift) <= 0)
+        return;
+    h = ti_Open(SPRITE_APPVAR, "r");
+    if (!h)
+        return;
+    if (ti_Seek(s->base, SEEK_SET, h) != EOF)
+        sprite_blit((const uint8_t *)ti_GetDataPtr(h), s->h, x, y, shift,
+                    &gfx_vbuffer[0][0], VIEW_H);
+    ti_Close(h);
+}
+
+bool sprites_slot_loaded(uint8_t slot)
+{
+    return slot < SPRITE_SLOTS && slots[slot].loaded;
+}
+
+uint8_t sprites_loaded(void)
+{
+    uint8_t i, n = 0;
+    for (i = 0; i < SPRITE_SLOTS; i++)
+        n += slots[i].loaded;
+    return n;
+}

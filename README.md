@@ -1,1 +1,228 @@
 # expance-client
+
+TI-84 Plus CE client for **ExpanCE**, a multiplayer space combat and
+exploration game. You design a ship in the shipyard, fly it in 3-D (third
+person or cockpit) through a continuous 256 x 256 galaxy of sectors, fight Vex
+raiders with lasers and rockets, dock at Waypoint stations, manage your
+generator's power budget, and fly at sublight or warp (2^N c). The
+server does the 3-D projection and sends ready-to-draw primitives; the
+calculator draws them and the HUD. The authoritative game server is
+`~/Repositories/expance-server`. Ship design and damage rules are in the
+server's `SHIPS.md`.
+
+- `PROTOCOL.md` is the wire protocol (1.3, TCP 7470, little-endian framing).
+  Versions are X.Y: Y goes up with every private change, X on a formal release.
+  It must stay byte-identical to the server's copy; check with
+  `tools/check_protocol.sh`.
+- Written in C with the CE toolchain, graphx, keypadc and the lwIP-CE
+  networking library (loaded dynamically as the `LWIP` library).
+
+## Build
+
+```sh
+export PATH=$HOME/CEdev/bin:$PATH
+make                                    # test build: "New server" starts as 10.0.2.2:7470
+make EXPANCE_TEST_HOST=192.168.1.20     # test build against another test server
+make TEST_BUILD=0                       # release build: no server address built in
+```
+
+The default address is a test setting only. A release build (`TEST_BUILD=0`)
+starts with an empty server list and an empty form, so players type in the
+server's host and port.
+
+## Install on a calculator or emulator
+
+1. Install the CE C libraries (`clibs.8xg`: LibLoad, graphx, keypadc, ...).
+2. Install lwIP-CE: send `lwip.8xv`, `lwIPINST.8xp` and every `LWIP.*.8xv`, run
+   `INSTALL`, and wait for "Successfully installed". The release files are in
+   `lwip-ce/tests/common/`.
+3. Send `bin/EXPANCE.8xp` (it goes to archive) and run `EXPANCE`. A session
+   needs about 16 KB of free RAM for the temporary sprite pool AppVar
+   (`EXPSPR`); keep big variables archived.
+
+`EXPANCE` links against the `LWIP` library, so LibLoad refuses to start it
+when lwIP-CE is not installed. Play also needs
+a USB Ethernet adapter, or the emulated one in CEbox (`usb_attach`
+`device:"ethernet"`). In CEbox the calculator gets 10.0.2.15 by DHCP, and
+10.0.2.2 is the host side of the emulator's network, which test builds
+prefill.
+
+## Screens and controls
+
+| Screen | Keys |
+|--------|------|
+| Title | Up/Down + Enter, or **1** connect, **2** quit; Clear quits |
+| Servers | Up to five servers you connected to, most recent first, then **+ New server**. Up/Down choose, Enter opens the connect form with that server, **Del** forgets the highlighted server, Clear goes back |
+| Connect | Up/Down switch field (host / port / callsign); Alpha switches letters and digits (the port takes digits only); Del erases; Clear empties the field, or goes back when it is already empty; Enter connects |
+| Hailing (connecting) | Clear cancels |
+| Shipyard | **Up/Down** pick a row (template, hull frame, then one row per slot); **Left/Right** change it (slots only offer parts allowed in that section); **Del** empties a slot; **Enter** commissions and launches; **Clear** signs off. The header shows your credits and what launching would cost (added parts at full price) or refund (removed parts at 50%); stats and the server's verdict update as you edit |
+| Flight | **Arrows** pitch (Up = nose up) and yaw, **4/6** roll, **+/−** set speed (sublight ladder up to the engine's rating; in warp, the factor in 0.1 steps), **Window** engage/drop warp, **Del** all stop (also drops warp), **2nd** fire the selected weapon group, **Mode** next weapon group, **Alpha** next target, **Zoom** first/third person, **Graph** map, **Trace** power, **Y=** dock at a station or orbit a planet when in range (again to leave orbit; while docked it opens the station's supplies), **Clear** sign off (sends BYE) |
+| Map: sector chart (**Graph**) | **Up/Down** pick a body, **+/−** zoom (60 km to 40000 light-seconds), **Left/Right** sensor power, **Enter** plots an autopilot course to the body, **2nd** long-range scan, **Del** cancels the course, **Mode** galaxy grid, **Trace** power, **Graph** or **Clear** back to flight |
+| Map: galaxy grid | **Arrows** move the cursor (Up = +y), **Enter** plots a course to that sector's centre (the autopilot warps on long legs), **2nd** scan, **Mode** back to the chart |
+| Power (**Trace**) | **Up/Down** pick a system, **Left/Right** its level 0–10 (life support is fixed), **Enter** all to full (10), **Del** full stop, **Graph** map, **Trace** or **Clear** back to flight. When demand exceeds the generator and the capacitor is empty every system browns out in proportion (engines lose speed, warp drops below 1.0); a damaged or overheated generator makes less |
+| Supplies (**Y=** while docked) | The station's goods and your cargo hold ("Hold 1.2 t of 10.0 t"). **Up/Down** pick an item, **Right** buy 1, **Left** sell 1, **Enter** buy as many as fit and you can afford, **Del** sell all of it, **Window** refit the ship (the shipyard; **Enter** rebuilds it where it is docked, **Clear** back), **Y=** or **Clear** back. Stations pay back half the price |
+| Notice (disconnect or reject) | Enter returns to the connect screen; Clear returns to the title |
+| Server notice (popup) | A message box from the server (for example about custom assets) over the shipyard or flight view; Enter or Clear closes it. The session keeps running underneath |
+
+Text entry uses the TI alpha legends: Math=A, Apps=B, Prgm=C, and so on through
+2=Z. In letter mode `0` types a space and `.` types `:`. In digit mode the
+digits type themselves, `.` is `.`, `,` is `:`, and `(-)` is `-` in both modes.
+A server that answers with WELCOME is saved, along with your callsign, in
+the AppVar `EXPSAVE` (archived when the program exits). The save is TLV:
+the magic `ExpanCESAVE`, then `{u8 tag, u8 len, value}` entries (1 version,
+2 callsign, 3 a `host:port` server, repeated, most recent first). Unknown
+tags are skipped, so later versions can add fields (`src/save.h`).
+
+The flight HUD spells things out rather than using two-letter codes:
+
+| Where | Shows |
+|-------|-------|
+| Left | Damage diagram (nose up: fore, port / top / bottom / starboard, aft; colour is structure, border is heat, an orange bar means the armor is gone) and **Hull** % |
+| Row 1 | Weapon groups by part name ("Pulse laser x2"), the selected one boxed with a ready bar under it. If they do not all fit, the others use their 4-letter code (LASR, RCKT) |
+| Row 2 | **Speed** now (in warp: **Warp** factor and speed in c) and **Set** speed you are heading for |
+| Row 3 | **Energy** (capacitor) and **Shields** bars |
+| Row 4 | **Ammo** ready in the magazines of the selected launcher type (or the first launcher), "+N" of its rounds in the cargo hold (launchers reload from the hold), and the most urgent status: Low power, Overheat, Docked, Orbit, Autopilot, else Cockpit / Chase cam |
+| Right | Radar, forward up |
+
+Hits are logged as "Laser hit, fore", "Rocket hit, port" or "Shield hit,
+top", folded with a count while they keep coming. Map distances are in
+light-seconds, written "lt-sec".
+
+While your ship is destroyed, the flight view shows "SHIP LOST" until the
+server sends a respawn. The flight view stops acknowledging VIEW frames while
+the map or power screen is open, so the server sends at most one per second
+then.
+
+## Custom assets (`EXPASSET` AppVar)
+
+Without a pack, the server draws its **default art set**: original ships,
+station, planets, stars, asteroids and nebulae, generated in code and
+released as CC0 (`expance-server/DEFAULT_ART.md`).
+
+A pack customises exactly two things: **your own ship** and **your
+colours**. Stations, stars, planets, asteroids, nebulae and the Vex are
+always the default art (pack entries for anything else are skipped on the
+calculator and refused by the server).
+
+If the AppVar `EXPASSET` exists, `EXPANCE` loads it at start (the title
+screen shows how many assets were accepted). The assets are uploaded to the
+server after WELCOME (in 1 KB chunks), and the server does the rendering:
+
+- **Your ship** (tag 0): a solid **mesh** (triangles with palette colours),
+  a wireframe **model**, or a flat **texture** (up to 64 × 64 palette
+  pixels). The server z-buffers and lights a mesh with numpy and sends it as
+  a sprite; a wireframe stays lines; a texture is scaled to the ship's size.
+- **Palette** (tag 7): up to 236 RGB colours that replace the art palette
+  (entries 20 and up) in your own view. The server answers with PALETTE.
+
+`tools/mkassets.py` builds a test pack (a solid interceptor mesh and a
+64-colour palette) into `assets/EXPASSET.8xv`.
+
+**Who sees a pack.** Your custom ship is shown to the other players near
+you during your session (in their own colours). Your palette changes only
+your own view. Uploads are kept in memory for the connection only, and
+public recordings use the default art. When a pack arrives, the server
+shows a notice explaining this. A server may hide your ship from others
+after a copyright complaint, or refuse your pack under its repeat-infringer
+policy (see the policy page on the server's website).
+
+### Sprites
+
+The calculator keeps a 16 KB **sprite pool** (64 slots; a temporary RAM
+AppVar, `EXPSPR`, created when a session starts and deleted when it ends) that the server
+fills with 4-bit run-length sprites (SPRITE messages): each sprite has a
+table of up to 16 palette colours, and its pixels are 4-bit indices into
+it. A VIEW then just places slots on the screen. `src/sprite_blit.s` is
+the eZ80 assembly blitter. It copies the colour table into a 256-aligned
+lookup page, expands literal runs through it, clips every span to the
+viewport, writes runs with `ldir`, and draws at 1×, 2×, 4× or 8× (big
+objects are rendered at a lower resolution and scaled up here).
+
+The palette has 20 fixed UI colours (HUD and primitives) and a 236-colour
+**art palette** that the server sets with PALETTE after WELCOME: its
+default ramps, or your pack's palette.
+
+The server de-duplicates sprites by content, so a sprite that does not
+change (your ship in the chase view, a planet at the same size) is sent
+once and redrawn from the pool. Stars, planets and nebulae carry the
+**cache flag**. Their look depends only on their size (and, for a planet,
+the view and light direction to within a few degrees), so the server keeps
+them resident and evicts other sprites first. Moving or turning
+objects are re-rendered as needed, within about 2.4 KB of new sprite data
+per frame; past that, an object reuses its previous sprite.
+
+The format (magic `ExpanCEASSETS` and TLV entries) is in `PROTOCOL.md`,
+"Assets". Send `assets/EXPASSET.8xv` alongside the program to try a
+custom ship.
+
+## Source layout
+
+```
+src/main.c      state machine: TITLE -> SERVERS -> CONNECT -> HANDSHAKE -> SHIPYARD -> PLAY
+                <-> MAP / POWER, NOTICE, POPUP (server NOTICE)
+src/save.c      EXPSAVE: TLV save (callsign, five recent servers)
+src/assets.c    EXPASSET loader (validates every TLV), manifest + chunked upload
+src/sprites.c   16 KB sprite pool (temporary AppVar EXPSPR): stores SPRITE chunks, checks the 4-bit run-length data
+src/sprite_blit.s  eZ80 assembly 4-bit sprite blitter (colour table, clipping, 1x-8x)
+src/net.c       lwIP-CE socket lifecycle, 2 KiB RX ring, frame reassembly, TX queue,
+                net_send_big for asset uploads larger than the queue
+src/proto.c     encode/decode for every PROTOCOL.md message (byte-wise LE parsing,
+                VIEW/CONTACTS validated in place)
+src/game.c      client world model: catalog, credits, STATUS, SECTOR bodies, POWER,
+                VIEW list, contacts, long-range scan cache, course, log
+src/shipyard.c  shipyard editor state (templates, frame, slots, debounced DESIGN checks)
+src/render.c    graphx double-buffered rendering: title, shipyard, VIEW lists (incl.
+                sprites), HUD (speed, capacitor, shields, sections, radar),
+                cockpit, sector chart, galaxy grid, power screen
+src/input.c     keypadc scanning, flight controls, text entry
+src/util.c      clock, PRNG, 64-step quarter-sine table, number/speed formatting
+tools/check_protocol.sh   PROTOCOL.md byte-identical to the server's copy
+tools/hosttest/run.sh     host build of proto.c: decode simulated server streams
+                          (with the test asset pack, sprites, warp and a sector
+                          crossing) through the client's own sprite checks, and
+                          check the client encoders against the server decoder;
+                          save_check.c tests the EXPSAVE parser
+tools/hosttest/gen_blit_vectors.py, tools/blittest/
+                          on-calculator self-test of sprite_blit.s against a
+                          Python reference (see tools/blittest/makefile)
+tools/mkassets.py         builds the test asset pack assets/EXPASSET.8xv
+```
+
+## Memory notes
+
+- `BSSHEAP_LOW = 0xD06AC6`: lwIP-CE owns the first 6 KiB of the default BSS
+  window. This is the same value lwip-ce's examples use.
+- lwIP allocates from the program's toolchain heap, which `lwip_start()` sizes
+  from `__heap_low`/`__heap_high`, and needs at least 24 KB. The client keeps
+  about 13 KB of static data and makes no `malloc` calls, which leaves about
+  41 KB of heap (`tools/check_heap.sh`, run by the host tests, fails the build
+  below lwIP's floor).
+- The 16 KB sprite pool is not static data: it is a temporary RAM AppVar,
+  `EXPSPR`, created at the start of a session ("w", resized to 16 KB) and
+  deleted at its end. The OS moves RAM variables whenever one is created,
+  resized, deleted or archived, so no pointer into it is kept: every access
+  reopens it, "r" to draw a sprite and "r+" to store a SPRITE chunk, and
+  takes `ti_GetDataPtr` afresh (after a `ti_Seek`: the pointer is at the
+  handle's offset). Creating or deleting it can move `EXPASSET`, so the asset
+  table is rebuilt after both. The program is built `ARCHIVED = YES`: kept
+  in RAM, its compressed copy plus the running program and LibLoad's
+  libraries leave only about 3 KB free on a stock calculator.
+- All large buffers are static, because the eZ80 stack is tiny. The flight
+  view uses no float math: the server sends screen coordinates. Only the
+  sector chart uses floats, for at most 32 bodies per frame.
+- Assets are read in place from the AppVar (no copy), in RAM or archive.
+  The client writes `EXPSAVE` (on WELCOME, when a
+  server is forgotten, and archived at exit) and creates and deletes `EXPSPR`. Re-creating it can move
+  other RAM variables, so the asset table is rebuilt after every write.
+- lwIP is only serviced once per main-loop pass, and the TCP connection does
+  not survive passes that stay slow (about 250 ms or more): the receive rate
+  collapses and both directions stall within seconds. Keep every frame cheap;
+  this is why the server renders models and textures into sprites and the
+  calculator only blits them in assembly (~90-130 ms a frame in busy scenes).
+  `draw_view` also calls `net_pump()` every 32 primitives, and a pass drains
+  the RX ring up to three times. Build with `-DEXPANCE_PROBE` (see
+  `src/main.c`) to print loop timing and bytes received on the emulator
+  console.
+- Every VIEW is acknowledged (VIEW_ACK) once per main-loop pass. The server
+  keeps at most two in flight, so the frame rate follows the calculator's draw
+  speed and input-to-screen latency stays low.

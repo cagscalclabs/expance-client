@@ -1,0 +1,300 @@
+{
+  "description": "Protocol 1.3 supplies: launch the Skiff Patrol (one rocket pod, one cargo hold), plot a course to the home Waypoint station, dock with [y=], open the station's supplies with [y=], buy rockets one at a time and then a full hold, sell a few back, refit the docked ship from the Supplies screen ([window]: pulse laser -> burst laser), then undock and fire rockets at the training drone: each pod fires its 4-round magazine and reloads one round every 3 s from the hold (HUD 'Ammo 4 +N')",
+  "network": true,
+  "gif_frame_ms": 166,
+  "keymap": "title: 1 connect. servers: up/down, enter. connect: enter. shipyard: enter launch. flight: arrows pitch/yaw, 4/6 roll, +/- speed, window warp, 2nd fire, mode weapon group, alpha target, zoom camera, del all stop, graph map, trace power, y= dock/orbit, clear leave. map: up/down body, +/- zoom, left/right sensor power, mode chart/galaxy, arrows cursor (galaxy), 2nd scan, enter course, del cancel course, graph back. docked: y= supplies (right buy 1, left sell 1, enter buy max, del sell all, y=/clear back)",
+  "assets": false,
+  "steps": [
+    {
+      "seconds": 2
+    },
+    {
+      "screenshot": "title"
+    },
+    {
+      "tap": [
+        "1"
+      ]
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "servers",
+      "ms": 800
+    },
+    {
+      "comment": "SERVERS: a fresh calculator has no EXPSAVE, so only '+ New server' (the test build prefills 10.0.2.2:7470)"
+    },
+    {
+      "tap": [
+        "enter"
+      ]
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "connect",
+      "ms": 800
+    },
+    {
+      "tap": [
+        "enter"
+      ]
+    },
+    {
+      "comment": "lwIP + DHCP + TCP + HELLO/WELCOME + catalog; graphx text, so record instead of wait_for_text"
+    },
+    {
+      "record": 540,
+      "every": 90,
+      "label": "handshake"
+    },
+    {
+      "screenshot": "shipyard",
+      "ms": 1200
+    },
+    {
+      "tap": [
+        "enter"
+      ],
+      "hold": 12
+    },
+    {
+      "record": 90,
+      "every": 30,
+      "label": "launch"
+    },
+    {
+      "tap": [
+        "graph"
+      ],
+      "hold": 12
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "tap": [
+        "down",
+        "down"
+      ],
+      "hold": 12,
+      "gap": 20
+    },
+    {
+      "screenshot": "chart-station",
+      "ms": 1000
+    },
+    {
+      "tap": [
+        "enter"
+      ],
+      "hold": 12
+    },
+    {
+      "comment": "the autopilot flies to docking range and stops; [y=] docks (it slows to 30 m/s first)"
+    },
+    {
+      "record": 600,
+      "every": 60,
+      "label": "to-station"
+    },
+    {
+      "tap": [
+        "yequ"
+      ],
+      "hold": 12
+    },
+    {
+      "seconds": 3
+    },
+    {
+      "screenshot": "docked",
+      "ms": 1200
+    },
+    {
+      "tap": [
+        "yequ"
+      ],
+      "hold": 12
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "supplies",
+      "ms": 1500
+    },
+    {
+      "tap": [
+        "right",
+        "right",
+        "right",
+        "right",
+        "right"
+      ],
+      "hold": 10,
+      "gap": 20
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "supplies-bought-5",
+      "ms": 1500
+    },
+    {
+      "comment": "[window] on the Supplies screen: refit the docked ship in the shipyard"
+    },
+    {
+      "tap": [
+        "window"
+      ],
+      "hold": 12
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "refit-shipyard",
+      "ms": 1200
+    },
+    {
+      "tap": [
+        "down",
+        "down",
+        "right"
+      ],
+      "hold": 10,
+      "gap": 20
+    },
+    {
+      "seconds": 1.5
+    },
+    {
+      "screenshot": "refit-burst-laser",
+      "ms": 1200
+    },
+    {
+      "comment": "ENTER: rebuilt where it is docked (pulse laser -> burst laser), back in flight"
+    },
+    {
+      "tap": [
+        "enter"
+      ],
+      "hold": 12
+    },
+    {
+      "seconds": 2
+    },
+    {
+      "screenshot": "refitted",
+      "ms": 1200
+    },
+    {
+      "tap": [
+        "yequ"
+      ],
+      "hold": 12
+    },
+    {
+      "seconds": 1.5
+    },
+    {
+      "tap": [
+        "enter"
+      ],
+      "hold": 12
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "supplies-full-hold",
+      "ms": 1500
+    },
+    {
+      "tap": [
+        "left",
+        "left",
+        "left"
+      ],
+      "hold": 10,
+      "gap": 20
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "supplies-sold-3",
+      "ms": 1500
+    },
+    {
+      "tap": [
+        "yequ"
+      ],
+      "hold": 12
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "docked-hud",
+      "ms": 1200
+    },
+    {
+      "tap": [
+        "add",
+        "add",
+        "add"
+      ],
+      "hold": 10,
+      "gap": 14
+    },
+    {
+      "tap": [
+        "alpha"
+      ],
+      "hold": 12
+    },
+    {
+      "tap": [
+        "mode"
+      ],
+      "hold": 12
+    },
+    {
+      "record": 120,
+      "every": 30,
+      "label": "undock"
+    },
+    {
+      "hold": [
+        "2nd"
+      ],
+      "frames": 120,
+      "record_every": 15,
+      "label": "fire-rockets"
+    },
+    {
+      "record": 600,
+      "every": 60,
+      "label": "reload"
+    },
+    {
+      "tap": [
+        "clear"
+      ],
+      "hold": 12
+    },
+    {
+      "seconds": 2
+    },
+    {
+      "screenshot": "signed-off",
+      "ms": 1500
+    }
+  ]
+}

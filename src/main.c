@@ -1,0 +1,1005 @@
+/*
+ * ExpanCE -- TI-84 Plus CE client.
+ *
+ * State machine:
+ *   TITLE -> SERVERS -> CONNECT -> HANDSHAKE -> SHIPYARD -> PLAY <-> MAP / POWER
+ *                                                            |  (ship lost =
+ *                                                            |   overlay until
+ *                                                            v   the respawn)
+ *                                  NOTICE (disconnect / reject / error)
+ *   POPUP: a server NOTICE over any in-session screen, until ENTER.
+ *
+ * SERVERS lists the last five servers connected to (EXPSAVE, save.c) and
+ * "New server"; CONNECT edits host, port and callsign. Test builds
+ * (make TEST_BUILD=1, the default for now) prefill a new server with the
+ * emulator's host address; release builds (TEST_BUILD=0) prefill nothing.
+ *
+ * The server renders, so there is no offline mode: the client draws the
+ * VIEW draw lists it receives plus its own HUD.
+ *
+ * Flight keys (held): arrows pitch/yaw, 4/6 roll, 2nd fire.
+ * One-shot: +/- speed (warp factor in warp), WINDOW warp on/off, DEL all
+ * stop, MODE weapon group, ALPHA next target, ZOOM camera 1st/3rd person,
+ * GRAPH sector map + sensors, TRACE power management, Y= dock at a station
+ * or orbit a planet (again: leave orbit; docked: station supplies), CLEAR
+ * leave.
+ * GRAPH / TRACE again goes back to the view of space.
+ */
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+#include <keypadc.h>
+
+#include "assets.h"
+#ifdef EXPANCE_PROBE
+#include <debug.h>
+#endif
+#include "game.h"
+#include "input.h"
+#include "net.h"
+#include "proto.h"
+#include "render.h"
+#include "save.h"
+#include "shipyard.h"
+#include "sprites.h"
+#include "util.h"
+
+/* Test builds only: what "New server" starts with. */
+#ifdef EXPANCE_TEST_BUILD
+#ifndef EXPANCE_TEST_HOST
+#define EXPANCE_TEST_HOST "10.0.2.2"
+#endif
+#ifndef EXPANCE_TEST_PORT
+#define EXPANCE_TEST_PORT 7470
+#endif
+#endif
+
+#define KEEPALIVE_MS      1800u  /* INPUT at least every 2 s */
+#define PING_MS           5000u
+#define SERVER_SILENCE_MS 10000u
+#define WELCOME_TIMEOUT_MS 10000u
+#define FRAMES_PER_LOOP   16
+
+typedef enum {
+    ST_TITLE,
+    ST_SERVERS,
+    ST_CONNECT,
+    ST_HANDSHAKE,
+    ST_SHIPYARD,
+    ST_PLAY,
+    ST_MAP,
+    ST_POWER,
+    ST_MARKET,
+    ST_NOTICE,
+    ST_POPUP,
+    ST_QUIT,
+} app_state_t;
+
+#define HOST_MAX SAVE_HOST_MAX
+#define PORT_MAX 5
+
+static app_state_t state = ST_TITLE;
+
+/* server list + connect form */
+static uint8_t server_sel;
+static char host_field[HOST_MAX + 1];
+static char port_field[PORT_MAX + 1];
+static char name_field[PROTO_NAME_MAX + 1];
+static uint8_t form_field;                 /* 0 host, 1 port, 2 callsign */
+static uint8_t form_mode[3] = {TEXT_DIGITS, TEXT_DIGITS, TEXT_UPPER};
+static const char *form_status = "";
+static char conn_host[HOST_MAX + 1];
+static uint16_t conn_port;
+
+/* session */
+static uint8_t hs_step;
+static bool welcomed;
+static uint32_t hs_start_ms, last_rx_ms, last_input_ms, last_ping_ms;
+static uint16_t last_ctl;
+static uint8_t input_seq;
+static map_view_t map;
+static uint8_t power_sel;
+static proto_msg_t msg; /* static: too big for the stack */
+
+/* notice screen */
+static const char *notice_title = "";
+static char notice_line[PROTO_TEXT_MAX + 1];
+static const char *notice_line2;
+
+/* server NOTICE popup */
+static char popup_title[PROTO_TEXT_MAX + 1];
+static char popup_text[NOTICE_MAX + 1];
+static bool popup_pending;
+static app_state_t popup_back;
+static bool save_dirty;            /* EXPSAVE changed: archive it on exit */
+
+/* Write EXPSAVE. Re-creating a variable can move other RAM variables
+ * (the OS compacts user memory when the old copy is deleted), so the asset
+ * table, which points into EXPASSET in place, is rebuilt afterwards. */
+static bool write_save(bool archive)
+{
+    bool ok = save_store(archive);
+    assets_load();
+    return ok;
+}
+
+static void send_frame(uint8_t len, const uint8_t *buf)
+{
+    if (len)
+        net_send(buf, len);
+}
+
+static void send_action(uint8_t action)
+{
+    uint8_t buf[PROTO_ENC_MAX];
+    send_frame(proto_enc_action(buf, action), buf);
+}
+
+static void go_notice(const char *title, const char *line1, const char *line2)
+{
+    size_t n = strlen(line1);
+    if (n > PROTO_TEXT_MAX) n = PROTO_TEXT_MAX;
+    memcpy(notice_line, line1, n);
+    notice_line[n] = '\0';
+    notice_title = title;
+    notice_line2 = line2;
+    state = ST_NOTICE;
+}
+
+static void end_session(bool say_bye)
+{
+    uint8_t buf[PROTO_ENC_MAX];
+    if (say_bye && net_state() == NET_CONNECTED)
+        send_frame(proto_enc_bye(buf), buf);
+    net_close(say_bye);
+    sprites_close();                 /* the temporary pool AppVar goes too */
+    assets_load();                   /* deleting it can move EXPASSET in RAM */
+    welcomed = false;
+}
+
+/* ---- server list + connect form -------------------------------------- */
+
+static void form_new_server(void)
+{
+#ifdef EXPANCE_TEST_BUILD
+    char *p;
+    strcpy(host_field, EXPANCE_TEST_HOST);
+    p = fmt_uint(port_field, EXPANCE_TEST_PORT, 1);
+    *p = '\0';
+#else
+    host_field[0] = '\0';
+    port_field[0] = '\0';
+#endif
+}
+
+static void go_servers(void)
+{
+    server_sel = 0;
+    form_status = "";
+    state = ST_SERVERS;
+}
+
+static void go_connect(void)
+{
+    form_field = host_field[0] ? 2 : 0;
+    if (!name_field[0])
+        form_field = 2;
+    else if (!host_field[0])
+        form_field = 0;
+    form_status = "";
+    state = ST_CONNECT;
+}
+
+static void update_servers(uint32_t now)
+{
+    uint8_t n = save.nservers;           /* entries 0..n-1, then "New server" */
+
+    if (input_pressed(6, kb_Clear)) {
+        state = ST_TITLE;
+        return;
+    }
+    if (input_repeat(7, kb_Up))
+        server_sel = server_sel ? (uint8_t)(server_sel - 1) : n;
+    if (input_repeat(7, kb_Down))
+        server_sel = server_sel < n ? (uint8_t)(server_sel + 1) : 0;
+    if (input_pressed(1, kb_Del) && server_sel < n) {
+        save_forget(&save, server_sel);
+        save_dirty = true;
+        form_status = write_save(false) ? "Server removed" : "Could not update EXPSAVE";
+        if (server_sel > save.nservers)
+            server_sel = save.nservers;
+    } else if (input_pressed(6, kb_Enter)) {
+        uint16_t port;
+        if (server_sel < n && save_server(&save, server_sel, host_field, &port)) {
+            char *p = fmt_uint(port_field, port, 1);
+            *p = '\0';
+        } else {
+            form_new_server();
+        }
+        go_connect();
+        return;
+    }
+    render_servers(save.servers, save.nservers, server_sel, form_status, now);
+}
+
+static bool parse_target(void)
+{
+    const char *p = port_field;
+    uint32_t port = 0;
+    size_t hlen = strlen(host_field);
+
+    if (!hlen || hlen > HOST_MAX || !*p)
+        return false;
+    while (*p) {
+        if (*p < '0' || *p > '9')
+            return false;
+        port = port * 10u + (uint32_t)(*p - '0');
+        if (port > 65535u)
+            return false;
+        p++;
+    }
+    if (!port)
+        return false;
+    memcpy(conn_host, host_field, hlen + 1);
+    conn_port = (uint16_t)port;
+    return true;
+}
+
+static void begin_handshake(void);
+
+static void update_connect(uint32_t now)
+{
+    static const uint8_t caps[3] = {HOST_MAX, PORT_MAX, PROTO_NAME_MAX};
+    char *field = form_field == 0 ? host_field : form_field == 1 ? port_field : name_field;
+    size_t cap = caps[form_field];
+    size_t len = strlen(field);
+    char c;
+
+    if (input_repeat(7, kb_Up))
+        form_field = form_field ? (uint8_t)(form_field - 1) : 2;
+    else if (input_repeat(7, kb_Down))
+        form_field = (uint8_t)((form_field + 1) % 3);
+    else if (input_pressed(2, kb_Alpha)) {
+        uint8_t *m = &form_mode[form_field];
+        if (form_field == 1)
+            *m = TEXT_DIGITS;           /* a port is digits only */
+        else if (*m == TEXT_DIGITS)
+            *m = form_field == 0 ? TEXT_LOWER : TEXT_UPPER;
+        else
+            *m = TEXT_DIGITS;
+    } else if (input_repeat(1, kb_Del)) {
+        if (len)
+            field[len - 1] = '\0';
+    } else if (input_pressed(6, kb_Clear)) {
+        if (len)
+            field[0] = '\0';
+        else
+            go_servers();
+    } else if (input_pressed(6, kb_Enter)) {
+        if (!host_field[0]) {
+            form_status = "Enter the server's host name or address";
+            form_field = 0;
+        } else if (!parse_target()) {
+            form_status = "Port must be 1-65535";
+            form_field = 1;
+        } else if (!name_field[0]) {
+            form_status = "Enter a callsign";
+            form_field = 2;
+        } else {
+            form_status = "";
+            begin_handshake();
+            return;
+        }
+    } else if ((c = input_typed_char(form_mode[form_field])) != 0) {
+        if (form_field != 2 && (c == ' ' || c == ':'))
+            c = 0;                      /* no spaces or colons in hosts */
+        if (form_field == 1 && (c < '0' || c > '9'))
+            c = 0;
+        if (c && len < cap && proto_char_ok(c)) {
+            field[len] = c;
+            field[len + 1] = '\0';
+        }
+    }
+    render_connect(host_field, port_field, name_field, form_field, form_mode[form_field],
+                   form_status, now);
+}
+
+/* ---- session ---------------------------------------------------------- */
+
+static void begin_handshake(void)
+{
+    uint32_t now = now_ms();
+
+    welcomed = false;
+    game_reset();
+    hs_step = 0;
+    state = ST_HANDSHAKE;
+    if (!sprites_open()) {
+        assets_load();
+        go_notice("NOT ENOUGH RAM", "Sprites need 16 KB of free RAM.",
+                  "Archive EXPANCE and other variables.");
+        return;
+    }
+    assets_load();                   /* creating the pool can move EXPASSET in RAM */
+    render_handshake(conn_host, conn_port, 0, "Loading lwIP...", now);
+    if (!net_stack_start()) {
+        go_notice("NO NETWORK", net_error(), "Is lwIP-CE installed + adapter plugged in?");
+        return;
+    }
+    if (!net_open(conn_host, conn_port)) {
+        go_notice("CONNECT FAILED", net_error(), NULL);
+        return;
+    }
+    hs_step = 1;
+    hs_start_ms = now_ms();
+}
+
+/* Drain received frames. Returns false if the session ended. */
+static bool process_frames(uint32_t now)
+{
+    uint8_t type, n, refill = 0;
+    const uint8_t *payload;
+    uint16_t len;
+
+    for (n = 0; n < FRAMES_PER_LOOP; n++) {
+        net_frame_result_t fr = net_next_frame(&type, &payload, &len);
+        proto_result_t pr;
+
+        if (fr == NET_FRAME_NONE) {
+            /* the 2 KiB ring empties fast when sprites stream in: refill
+             * it from lwIP a couple of times before giving up the pass,
+             * but only while data is still arriving (a pump costs ms) */
+            if (refill++ >= 2 || !net_pump())
+                break;
+            n--;                 /* uint8_t: wraps back with the n++ */
+            continue;
+        }
+        if (fr == NET_FRAME_ERROR) {
+            end_session(false);
+            go_notice("PROTOCOL ERROR", "Invalid frame length from server", NULL);
+            return false;
+        }
+        pr = proto_decode(type, payload, len, &msg);
+        if (pr == PROTO_UNKNOWN) {
+            if (!welcomed) {
+                end_session(false);
+                go_notice("PROTOCOL ERROR", "Unexpected message before WELCOME", NULL);
+                return false;
+            }
+            continue; /* forward compatibility: skip */
+        }
+        if (pr == PROTO_MALFORMED) {
+            end_session(false);
+            go_notice("PROTOCOL ERROR", "Malformed message from server", NULL);
+            return false;
+        }
+        last_rx_ms = now;
+
+        switch (type) {
+        case MSG_WELCOME:
+            if (msg.u.welcome.major != PROTO_MAJOR ||
+                msg.u.welcome.minor != PROTO_MINOR) {
+                end_session(true);
+                go_notice("VERSION MISMATCH", "Server speaks another protocol", NULL);
+                return false;
+            }
+            welcomed = true;
+            /* a server that answered: remember it (RAM copy now, quick;
+             * archived when the program exits) */
+            save_remember(&save, conn_host, conn_port, name_field);
+            write_save(false);              /* before assets_send: see there */
+            save_dirty = true;
+            game_apply(&msg, now);
+            if (!assets_send()) {
+                end_session(false);
+                go_notice("UPLOAD FAILED", net_error(), "Could not send EXPASSET");
+                return false;
+            }
+            break;
+        case MSG_REJECT:
+            end_session(false);
+            go_notice("REJECTED", proto_reject_reason(msg.u.reject.reason),
+                      msg.u.reject.text);
+            /* notice_line2 points into msg, which stays untouched until the
+             * next session starts */
+            return false;
+        case MSG_SPRITE:
+            sprites_receive(&msg.u.sprite);
+            break;
+        case MSG_PALETTE:
+            render_set_palette(msg.u.palette.first, msg.u.palette.count,
+                               msg.u.palette.rgb);
+            break;
+        case MSG_NOTICE: {
+            size_t tn = strlen(msg.u.notice.title);
+            memcpy(popup_title, msg.u.notice.title, tn + 1);
+            memcpy(popup_text, msg.u.notice.text, msg.u.notice.len);
+            popup_text[msg.u.notice.len] = '\0';
+            popup_pending = true;
+            break;
+        }
+        case MSG_PONG:
+            world.rtt_ms = (uint16_t)((uint16_t)now - msg.u.pong_token);
+            break;
+        default:
+            game_apply(&msg, now);
+            break;
+        }
+    }
+    return true;
+}
+
+static void update_handshake(uint32_t now)
+{
+    const char *detail = "";
+    net_state_t ns;
+
+    if (input_pressed(6, kb_Clear)) {
+        end_session(welcomed);
+        state = ST_CONNECT;
+        return;
+    }
+    net_pump();
+    if (!process_frames(now))
+        return;
+    if (welcomed && game_catalog_ready()) {
+        state = ST_SHIPYARD;
+        shipyard_enter();
+        last_input_ms = last_ping_ms = last_rx_ms = now;
+        last_ctl = 0xFFFF; /* force an initial INPUT after launch */
+        return;
+    }
+
+    ns = net_state();
+    switch (ns) {
+    case NET_WAITING:
+        hs_step = 1;
+        detail = net_link_up() ? (net_local_ip()[0] ? net_local_ip() : "Waiting for DHCP...")
+                               : "Waiting for USB link...";
+        break;
+    case NET_RESOLVING:
+        hs_step = 2;
+        detail = "Resolving host...";
+        break;
+    case NET_CONNECTING:
+        hs_step = 2;
+        detail = "Connecting...";
+        break;
+    case NET_CONNECTED:
+        if (hs_step < 3) {
+            uint8_t buf[PROTO_ENC_MAX];
+            hs_step = 3;
+            hs_start_ms = now;
+            send_frame(proto_enc_hello(buf, name_field), buf);
+        }
+        detail = welcomed ? "Loading shipyard..." : "Waiting for WELCOME...";
+        if ((uint32_t)(now - hs_start_ms) > WELCOME_TIMEOUT_MS) {
+            end_session(true);
+            go_notice("NO ANSWER", "Server did not send WELCOME", NULL);
+            return;
+        }
+        break;
+    case NET_CLOSED:
+    case NET_FAILED:
+    default:
+        go_notice("CONNECT FAILED", net_error(), NULL);
+        end_session(false);
+        return;
+    }
+    render_handshake(conn_host, conn_port, hs_step, detail, now);
+}
+
+static void send_controls(uint16_t ctl, uint32_t now)
+{
+    uint8_t buf[PROTO_ENC_MAX];
+    if (ctl != last_ctl || (uint32_t)(now - last_input_ms) >= KEEPALIVE_MS) {
+        send_frame(proto_enc_input(buf, input_seq++, ctl), buf);
+        last_ctl = ctl;
+        last_input_ms = now;
+    }
+    if ((uint32_t)(now - last_ping_ms) >= PING_MS) {
+        send_frame(proto_enc_ping(buf, (uint16_t)now), buf);
+        last_ping_ms = now;
+    }
+}
+
+/* Common per-frame network work. Returns false if the session ended
+ * (state already changed). Flight controls are only sent after launch. */
+static bool session_tick(uint32_t now, uint16_t ctl, bool flying, bool ack_views)
+{
+    PROBE_T0();
+    net_pump();
+    PROBE_LAP(PR_PUMP);
+    if (!process_frames(now))
+        return false;
+    if (net_state() != NET_CONNECTED) {
+        go_notice("DISCONNECTED", net_error(), NULL);
+        end_session(false);
+        return false;
+    }
+    if ((uint32_t)(now - last_rx_ms) > SERVER_SILENCE_MS) {
+        end_session(false);
+        go_notice("DISCONNECTED", "Server stopped responding", NULL);
+        return false;
+    }
+    if (world.view_ack_due && ack_views) {
+        /* flow control: one ack per pass, for the newest VIEW taken in */
+        uint8_t buf[PROTO_ENC_MAX];
+        send_frame(proto_enc_view_ack(buf, world.view_tick), buf);
+        world.view_ack_due = false;
+    }
+    if (flying) {
+        send_controls(ctl, now);
+    } else if ((uint32_t)(now - last_ping_ms) >= PING_MS) {
+        /* keep the 10 s idle timer fed while in the shipyard */
+        uint8_t buf[PROTO_ENC_MAX];
+        send_frame(proto_enc_ping(buf, (uint16_t)now), buf);
+        last_ping_ms = now;
+    }
+    return true;
+}
+
+static void leave_session(void)
+{
+    end_session(true);
+    state = ST_TITLE;
+}
+
+static void go_play(void);
+static void send_trade(uint8_t item, int16_t count);
+
+static void update_shipyard(uint32_t now)
+{
+    uint8_t buf[PROTO_ENC_MAX];
+    sy_action_t a = shipyard_update(now);
+
+    if (a == SY_QUIT) {
+        if (shipyard.refit) {        /* back to the station's Supplies */
+            shipyard.refit = false;
+            state = ST_MARKET;
+            send_trade(0, 0);
+            return;
+        }
+        leave_session();
+        return;
+    }
+    if (a == SY_CHECK || a == SY_COMMISSION) {
+        world.have_result = world.have_result && a == SY_CHECK;
+        send_frame(proto_enc_design(buf, a == SY_COMMISSION ? 1 : 0,
+                                    &shipyard.design), buf);
+    }
+    if (!session_tick(now, 0, false, false))
+        return;
+    if (shipyard.launching && world.have_result && world.result.mode == 1) {
+        shipyard.launching = world.result.ok && !shipyard.refit;  /* LAUNCHED next */
+        if (world.result.ok) {      /* the server saved it: refits start here */
+            world.saved = shipyard.design;
+            world.has_saved = true;
+            if (shipyard.refit) {
+                shipyard.refit = false;
+                go_play();
+                return;
+            }
+        }                           /* refused: show why, keep editing */
+    }
+    if (shipyard.refit) {
+        if (!(world.st.flags & STF_DOCKED) && world.have_status) {
+            shipyard.refit = false; /* destroyed underneath */
+            go_play();
+            return;
+        }
+    } else if (world.launched) {
+        state = ST_PLAY;
+        last_ctl = 0xFFFF;
+        map.zoom = MAP_ZOOM_DEFAULT;
+        return;
+    }
+    render_shipyard(now);
+}
+
+static void send_power(uint8_t system, uint8_t level)
+{
+    uint8_t buf[PROTO_ENC_MAX], i;
+    send_frame(proto_enc_power_set(buf, system, level), buf);
+    /* show it right away; the next POWER confirms */
+    for (i = 0; i < world.power.n; i++)
+        if (world.power.sys[i].system == system)
+            world.power.sys[i].level = level;
+}
+
+static uint8_t power_level(uint8_t system)
+{
+    uint8_t i;
+    for (i = 0; i < world.power.n; i++)
+        if (world.power.sys[i].system == system)
+            return world.power.sys[i].level;
+    return LEVEL_MAX;
+}
+
+static void send_course(uint8_t sx, uint8_t sy, uint8_t body)
+{
+    uint8_t buf[PROTO_ENC_MAX];
+    send_frame(proto_enc_course(buf, sx, sy, body), buf);
+    game_set_course(sx, sy, body);
+}
+
+static void send_scan(void)
+{
+    uint8_t buf[PROTO_ENC_MAX];
+    send_frame(proto_enc_scan(buf), buf);
+}
+
+static void go_play(void)
+{
+    state = ST_PLAY;
+    if (world.have_view)
+        world.view_ack_due = true; /* resume full-rate VIEWs at once */
+}
+
+static void send_trade(uint8_t item, int16_t count)
+{
+    uint8_t buf[PROTO_ENC_MAX];
+    send_frame(proto_enc_trade(buf, item, count), buf);
+}
+
+static uint8_t market_sel;
+
+/* [y=]: docked, the station's Supplies screen; in flight, ask the server
+ * to dock at a station or orbit a planet in range (or leave orbit). */
+static void press_yequ(void)
+{
+    if (!(world.st.flags & STF_DOCKED)) {
+        send_action(ACT_DOCK_ORBIT);
+        return;
+    }
+    state = ST_MARKET;
+    world.have_market = false;
+    send_trade(0, 0);                /* ask for the MARKET */
+}
+
+static void go_map(void)
+{
+    state = ST_MAP;
+    map.gx = world.sx;
+    map.gy = world.sy;
+    if (map.sel >= world.nbodies)
+        map.sel = 0;
+    send_scan();
+}
+
+static void update_play(uint32_t now)
+{
+    if (input_pressed(6, kb_Clear)) {
+        leave_session();
+        return;
+    }
+    if (input_pressed(1, kb_Graph)) {
+        go_map();
+        return;
+    }
+    if (input_pressed(1, kb_Trace)) {
+        state = ST_POWER;
+        return;
+    }
+    if (input_pressed(1, kb_Yequ)) {
+        press_yequ();
+        if (state == ST_MARKET)
+            return;
+    }
+    if (input_pressed(1, kb_Mode))
+        send_action(ACT_NEXT_WEAPON);
+    if (input_pressed(2, kb_Alpha))
+        send_action(ACT_NEXT_TARGET);
+    if (input_pressed(1, kb_Zoom))
+        send_action(ACT_CAMERA);
+    if (input_pressed(1, kb_Window))
+        send_action(ACT_WARP);
+    if (input_pressed(1, kb_Del))
+        send_action(ACT_ALL_STOP);
+    if (input_repeat(6, kb_Add))
+        send_action(ACT_SPEED_UP);
+    else if (input_repeat(6, kb_Sub))
+        send_action(ACT_SPEED_DOWN);
+    {
+        PROBE_T0();
+        if (!session_tick(now, input_controls(), true, true))
+            return;
+        PROBE_LAP(PR_NET);
+    }
+    game_age_effects();
+    render_play(now);
+}
+
+static void update_map_chart(void)
+{
+    if (input_repeat(7, kb_Up) && map.sel > 0)
+        map.sel--;
+    if (input_repeat(7, kb_Down) && map.sel + 1 < world.nbodies)
+        map.sel++;
+    if (input_repeat(6, kb_Add) && map.zoom > 0)
+        map.zoom--;
+    if (input_repeat(6, kb_Sub) && map.zoom + 1 < MAP_ZOOMS)
+        map.zoom++;
+    if (input_repeat(7, kb_Left) && power_level(SYS_SENSORS) > 0)
+        send_power(SYS_SENSORS, (uint8_t)(power_level(SYS_SENSORS) - 1));
+    if (input_repeat(7, kb_Right) && power_level(SYS_SENSORS) < LEVEL_MAX)
+        send_power(SYS_SENSORS, (uint8_t)(power_level(SYS_SENSORS) + 1));
+    if (input_pressed(6, kb_Enter) && map.sel < world.nbodies) {
+        send_course(world.sx, world.sy, map.sel);
+        go_play();
+    }
+}
+
+static void update_map_galaxy(void)
+{
+    if (input_repeat(7, kb_Left) && map.gx > 0) map.gx--;
+    if (input_repeat(7, kb_Right) && map.gx < GALAXY_SIZE - 1) map.gx++;
+    if (input_repeat(7, kb_Up) && map.gy < GALAXY_SIZE - 1) map.gy++;   /* +y is up */
+    if (input_repeat(7, kb_Down) && map.gy > 0) map.gy--;
+    if (input_pressed(6, kb_Enter)) {
+        send_course(map.gx, map.gy, COURSE_CENTRE);
+        go_play();
+    }
+}
+
+static void update_map(uint32_t now)
+{
+    if (input_pressed(6, kb_Clear) || input_pressed(1, kb_Graph)) {
+        go_play();
+        return;
+    }
+    if (input_pressed(1, kb_Trace)) {
+        state = ST_POWER;
+        return;
+    }
+    if (input_pressed(1, kb_Mode)) {
+        map.mode ^= 1;
+        map.gx = world.sx;
+        map.gy = world.sy;
+    }
+    if (input_pressed(1, kb_2nd))
+        send_scan();
+    if (input_pressed(1, kb_Del))
+        send_action(ACT_CANCEL_COURSE);
+    if (map.mode == MAP_CHART)
+        update_map_chart();
+    else
+        update_map_galaxy();
+    if (state != ST_MAP)
+        return;
+    /* the ship keeps flying (no keys held) while the map is up */
+    if (!session_tick(now, 0, true, false))
+        return;
+    game_age_effects();
+    render_map(&map, now);
+}
+
+/* [y=] while docked: buy and sell supplies (rockets) at the station. */
+static void update_market(uint32_t now)
+{
+    const msg_market_t *mk = &world.market;
+    if (input_pressed(6, kb_Clear) || input_pressed(1, kb_Yequ)) {
+        go_play();
+        return;
+    }
+    if (input_pressed(1, kb_Window)) {  /* refit the docked ship */
+        state = ST_SHIPYARD;
+        shipyard_enter();
+        shipyard.refit = true;
+        world.have_result = false;
+        return;
+    }
+    if (world.have_market && mk->count) {
+        const market_item_t *it;
+        if (market_sel >= mk->count)
+            market_sel = (uint8_t)(mk->count - 1);
+        if (input_repeat(7, kb_Up) && market_sel > 0)
+            market_sel--;
+        if (input_repeat(7, kb_Down) && market_sel + 1 < mk->count)
+            market_sel++;
+        it = &mk->items[market_sel];
+        if (input_repeat(7, kb_Right))
+            send_trade(it->item, 1);
+        else if (input_repeat(7, kb_Left))
+            send_trade(it->item, -1);
+        else if (input_pressed(6, kb_Enter))
+            send_trade(it->item, (int16_t)(it->max_buy ? (it->max_buy > 0x7FFF ? 0x7FFF
+                                                         : it->max_buy) : 1));
+        else if (input_pressed(1, kb_Del) && it->have)
+            send_trade(it->item, (int16_t)-(int16_t)(it->have > 0x7FFF ? 0x7FFF : it->have));
+    }
+    if (!session_tick(now, 0, true, false))
+        return;
+    if (!(world.st.flags & STF_DOCKED) && world.have_status) {
+        go_play();                   /* undocked (or destroyed) underneath */
+        return;
+    }
+    game_age_effects();
+    render_market(market_sel, now);
+}
+
+static void update_power(uint32_t now)
+{
+    if (input_pressed(6, kb_Clear) || input_pressed(1, kb_Trace)) {
+        go_play();
+        return;
+    }
+    if (input_pressed(1, kb_Graph)) {
+        go_map();
+        return;
+    }
+    if (input_repeat(7, kb_Up) && power_sel > 0)
+        power_sel--;
+    if (input_repeat(7, kb_Down) && power_sel + 1 < NSYSTEMS)
+        power_sel++;
+    if (power_sel != SYS_LIFE) {
+        uint8_t lv = power_level(power_sel);
+        if (input_repeat(7, kb_Left) && lv > 0)
+            send_power(power_sel, (uint8_t)(lv - 1));
+        if (input_repeat(7, kb_Right) && lv < LEVEL_MAX)
+            send_power(power_sel, (uint8_t)(lv + 1));
+    }
+    if (input_pressed(6, kb_Enter)) {
+        uint8_t sys;
+        for (sys = 0; sys < SYS_LIFE; sys++)
+            if (power_level(sys) != LEVEL_MAX)
+                send_power(sys, LEVEL_MAX);
+    }
+    if (input_pressed(1, kb_Del))
+        send_action(ACT_ALL_STOP);
+    if (!session_tick(now, 0, true, false))
+        return;
+    game_age_effects();
+    render_power(power_sel, now);
+}
+
+/* ---- title / notice --------------------------------------------------- */
+
+static uint8_t title_sel;
+
+static void title_choose(uint8_t sel, uint32_t now)
+{
+    switch (sel) {
+    case 0:
+        if (!name_field[0] && save.name[0])
+            strcpy(name_field, save.name);
+        if (!name_field[0]) {
+            char *p;
+            memcpy(name_field, "PILOT", 5);
+            p = fmt_uint(name_field + 5, (unsigned)(now % 100u), 2);
+            *p = '\0';
+        }
+        go_servers();
+        break;
+    default:
+        state = ST_QUIT;
+        break;
+    }
+}
+
+static void update_title(uint32_t now)
+{
+    if (input_pressed(6, kb_Clear)) {
+        state = ST_QUIT;
+        return;
+    }
+    if (input_repeat(7, kb_Up))
+        title_sel = title_sel ? (uint8_t)(title_sel - 1) : 1;
+    if (input_repeat(7, kb_Down))
+        title_sel = (uint8_t)((title_sel + 1) % 2);
+    if (input_pressed(6, kb_Enter)) {
+        title_choose(title_sel, now);
+        return;
+    }
+    if (input_pressed(3, kb_1)) { title_choose(0, now); return; }
+    if (input_pressed(4, kb_2)) { title_choose(1, now); return; }
+    render_title(title_sel, assets_count(), now);
+}
+
+static void update_notice(void)
+{
+    popup_pending = false;
+    if (net_stack_running())
+        net_pump(); /* keep lwIP serviced while the notice is up */
+    if (input_pressed(6, kb_Enter)) {
+        go_connect();
+        return;
+    }
+    if (input_pressed(6, kb_Clear)) {
+        state = ST_TITLE;
+        return;
+    }
+    render_notice(notice_title, notice_line, notice_line2,
+                  "ENTER: reconnect   CLEAR: title");
+}
+
+/* A server NOTICE: shown over whatever in-session screen was up; the
+ * session keeps running underneath (no flight input). */
+static void update_popup(uint32_t now)
+{
+    if (input_pressed(6, kb_Enter) || input_pressed(6, kb_Clear)) {
+        state = popup_back;
+        if (state == ST_PLAY && world.have_view)
+            world.view_ack_due = true;
+        return;
+    }
+    if (!session_tick(now, 0, popup_back != ST_SHIPYARD, false))
+        return;
+    render_popup(popup_title, popup_text, now);
+}
+
+static bool in_session(app_state_t s)
+{
+    return s == ST_SHIPYARD || s == ST_PLAY || s == ST_MAP || s == ST_POWER ||
+           s == ST_MARKET;
+}
+
+int main(void)
+{
+    render_init();
+    assets_load();
+    save_load();
+    input_wait_release();
+
+    while (state != ST_QUIT) {
+        uint32_t now = now_ms();
+#ifdef EXPANCE_PROBE
+        /* diagnostics: once a second, main-loop passes, the slowest pass,
+         * bytes received and the TX queue, on the emulator console. Build:
+         * make CC_DEBUG=-DDEBUG=1 LD_DEBUG="--defsym DEBUG=1" \
+         *      CFLAGS="-Wall -Wextra -Oz -DEXPANCE_PROBE ..." */
+        {
+            static uint32_t last_report, last_now;
+            static unsigned loops, worst;
+            unsigned dt = (unsigned)(now - last_now);
+            if (last_now && dt > worst) worst = dt;
+            last_now = now;
+            loops++;
+            if ((uint32_t)(now - last_report) >= 1000u) {
+                dbg_printf("probe t=%lu st=%u loops=%u worst=%ums rx=%lu txq=%u "
+                           "net=%lu view=%lu hud=%lu swap=%lu pump=%lu spr=%lu fill=%lu views=%lu\n",
+                           (unsigned long)now, state, loops, worst,
+                           (unsigned long)net_probe_rx(), net_probe_tx(),
+                           (unsigned long)probe_ms[PR_NET], (unsigned long)probe_ms[PR_VIEW],
+                           (unsigned long)probe_ms[PR_HUD], (unsigned long)probe_ms[PR_SWAP],
+                           (unsigned long)probe_ms[PR_PUMP], (unsigned long)probe_ms[PR_SPR],
+                           (unsigned long)probe_ms[PR_FILL],
+                           (unsigned long)world.view_frames);
+                memset(probe_ms, 0, sizeof probe_ms);
+                loops = worst = 0;
+                last_report = now;
+            }
+        }
+#endif
+        input_scan();
+        if (popup_pending && in_session(state)) {
+            popup_pending = false;
+            popup_back = state;
+            state = ST_POPUP;
+        }
+        switch (state) {
+        case ST_TITLE:     update_title(now); break;
+        case ST_SERVERS:   update_servers(now); break;
+        case ST_CONNECT:   update_connect(now); break;
+        case ST_HANDSHAKE: update_handshake(now); break;
+        case ST_SHIPYARD:  update_shipyard(now); break;
+        case ST_PLAY:      update_play(now); break;
+        case ST_MAP:       update_map(now); break;
+        case ST_POWER:     update_power(now); break;
+        case ST_MARKET:    update_market(now); break;
+        case ST_NOTICE:    update_notice(); break;
+        case ST_POPUP:     update_popup(now); break;
+        default:           state = ST_QUIT; break;
+        }
+    }
+
+    end_session(true);
+    net_stack_stop();
+    if (save_dirty)
+        save_store(true);   /* archive it: survives a RAM clear (no assets after this) */
+    render_end();
+    input_wait_release();
+    kb_Reset();
+    return 0;
+}

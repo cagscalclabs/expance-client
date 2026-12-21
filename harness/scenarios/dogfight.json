@@ -1,0 +1,129 @@
+{
+  "description": "Dogfight: launch the Skiff Patrol, target the training drone and let the harness pilot fly the calculator for 90 s by reading its screen (red target bracket or off-screen arrow vs the green crosshair): it steers with the arrow keys, turns back when the Vex goes past, and fires [2nd] when the bracket is inside the laser mounts' reach, and every 5 s or so switches to the rocket pod ([mode]) for one rocket. The Vex dogfights: attack runs, circling, jinking out of your sights, breaking away. Recorded at 10 frames a second.",
+  "network": true,
+  "assets": false,
+  "gif_frame_ms": 100,
+  "keymap": "title: 1 connect. servers: up/down, enter. connect: enter. shipyard: up/down row, left/right change, del clear, enter launch. flight: arrows pitch/yaw, 4/6 roll, +/- speed, window warp, 2nd fire, mode weapon group, alpha target, zoom camera, del all stop, graph map, trace power, clear leave",
+  "steps": [
+    {
+      "seconds": 2
+    },
+    {
+      "screenshot": "title"
+    },
+    {
+      "tap": [
+        "1"
+      ]
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "servers",
+      "ms": 800
+    },
+    {
+      "comment": "SERVERS: a fresh calculator has no EXPSAVE, so only '+ New server' (the test build prefills 10.0.2.2:7470)"
+    },
+    {
+      "tap": [
+        "enter"
+      ]
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "connect",
+      "ms": 800
+    },
+    {
+      "tap": [
+        "enter"
+      ]
+    },
+    {
+      "comment": "lwIP + DHCP + TCP + HELLO/WELCOME + catalog"
+    },
+    {
+      "record": 540,
+      "every": 90,
+      "label": "handshake"
+    },
+    {
+      "screenshot": "shipyard",
+      "ms": 1500
+    },
+    {
+      "tap": [
+        "enter"
+      ],
+      "hold": 12
+    },
+    {
+      "record": 120,
+      "label": "launch"
+    },
+    {
+      "comment": "target the drone, then 100 m/s (+ four times: 10, 25, 50, 100): a tighter turning circle than the Vex"
+    },
+    {
+      "tap": [
+        "alpha"
+      ],
+      "hold": 8
+    },
+    {
+      "tap": [
+        "add",
+        "add",
+        "add",
+        "add"
+      ],
+      "hold": 8,
+      "gap": 10
+    },
+    {
+      "pilot": 5400,
+      "label": "dogfight",
+      "rockets": true
+    },
+    {
+      "record": 60,
+      "label": "after"
+    },
+    {
+      "tap": [
+        "graph"
+      ],
+      "hold": 12
+    },
+    {
+      "seconds": 1
+    },
+    {
+      "screenshot": "sector-chart",
+      "ms": 1500
+    },
+    {
+      "tap": [
+        "graph"
+      ],
+      "hold": 12
+    },
+    {
+      "tap": [
+        "clear"
+      ],
+      "hold": 12
+    },
+    {
+      "seconds": 1.5
+    },
+    {
+      "screenshot": "signed-off",
+      "ms": 1500
+    }
+  ]
+}

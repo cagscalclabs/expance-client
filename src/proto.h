@@ -1,0 +1,552 @@
+/*
+ * ExpanCE wire protocol 1.3 -- constants, encoders and decoders.
+ *
+ * Mirrors PROTOCOL.md exactly (that file is authoritative). Everything is
+ * little-endian and parsed byte by byte; no struct is ever overlaid on a
+ * wire buffer.
+ */
+#ifndef EXPANCE_PROTO_H
+#define EXPANCE_PROTO_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* ---- transport / framing ------------------------------------------- */
+/* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
+#define PROTO_MAJOR        1
+#define PROTO_MINOR        3
+#define PROTO_PORT         7470
+#define PROTO_HDR_LEN      2      /* u16 length */
+#define PROTO_MAX_LEN      1024   /* max value of the length field */
+#define PROTO_MAX_FRAME    (PROTO_HDR_LEN + PROTO_MAX_LEN)
+
+/* ---- world ---------------------------------------------------------- */
+#define GALAXY_SIZE        256    /* sectors per axis; sx, sy are u8 */
+#define FIX_ONE            65536L /* fix32: light-seconds, 16 fraction bits */
+#define PROTO_TICK_RATE    10
+#define PROTO_NAME_MIN     1
+#define PROTO_NAME_MAX     16
+#define PROTO_MAX_BODIES   32
+#define NSECT              6
+#define MAX_SLOTS          4
+#define MAX_WEAPONS        8
+#define MAX_CONTACTS       16
+#define MAX_SCAN           49
+#define MAX_SYSTEMS        8
+#define MAX_PRIMS          120
+#define VIEW_W             320
+#define VIEW_H             192
+#define VIEW_R_MAX         600
+#define NUM_COLORS         20
+#define LIGHT_SPEED        299792458UL   /* m/s */
+
+/* sections */
+#define SEC_FORE           0
+#define SEC_AFT            1
+#define SEC_PORT           2
+#define SEC_STBD           3
+#define SEC_DORSAL         4
+#define SEC_VENTRAL        5
+
+/* ---- client -> server (0x01-0x7F) ----------------------------------- */
+#define MSG_HELLO          0x01
+#define MSG_PING           0x02
+#define MSG_BYE            0x03
+#define MSG_INPUT          0x10
+#define MSG_SCAN           0x12
+#define MSG_ACTION         0x13
+#define MSG_VIEW_ACK       0x14
+#define MSG_POWER_SET      0x15
+#define MSG_COURSE         0x16
+#define MSG_TRADE          0x17
+#define MSG_DESIGN         0x20
+#define MSG_ASSET          0x21
+#define MSG_ASSET_MANIFEST 0x22
+
+/* INPUT controls bits (u16) */
+#define CTL_PITCH_UP       0x0001
+#define CTL_PITCH_DOWN     0x0002
+#define CTL_YAW_LEFT       0x0004
+#define CTL_YAW_RIGHT      0x0008
+#define CTL_ROLL_LEFT      0x0010
+#define CTL_ROLL_RIGHT     0x0020
+#define CTL_FIRE           0x0100
+
+/* ACTION codes */
+#define ACT_NEXT_WEAPON    1
+#define ACT_NEXT_TARGET    2
+#define ACT_CAMERA         3
+#define ACT_ALL_STOP       4
+#define ACT_SPEED_UP       5
+#define ACT_SPEED_DOWN     6
+#define ACT_WARP           7
+#define ACT_CANCEL_COURSE  8
+#define ACT_DOCK_ORBIT     9   /* [y=]: dock at a station / orbit a planet / leave orbit */
+
+/* POWER_SET / POWER systems */
+#define SYS_ENGINES        0
+#define SYS_SHIELDS        1
+#define SYS_SENSORS        2
+#define SYS_WEAPONS        3
+#define SYS_COOLING        4
+#define SYS_RCS            5
+#define SYS_LIFE           6
+#define NSYSTEMS           7
+#define LEVEL_MAX          10
+
+#define COURSE_CENTRE      0xFF   /* COURSE body: the sector centre */
+
+/* ---- server -> client (0x80-0xFF) ----------------------------------- */
+#define MSG_WELCOME        0x81
+#define MSG_REJECT         0x82
+#define MSG_PONG           0x83
+#define MSG_SECTOR         0x90
+#define MSG_STATUS         0x92
+#define MSG_EVENT          0x93
+#define MSG_MESSAGE        0x94
+#define MSG_LONGSCAN       0x95
+#define MSG_VIEW           0x96
+#define MSG_CONTACTS       0x97
+#define MSG_POWER          0x98
+#define MSG_SPRITE         0x99
+#define MSG_PALETTE        0x9A
+#define MSG_NOTICE         0x9B
+#define MSG_PARTS          0xA0
+#define MSG_DESIGN_RESULT  0xA1
+#define MSG_FRAMES         0xA2
+#define MSG_TEMPLATES      0xA3
+#define MSG_ASSET_RESULT   0xA4
+#define MSG_MARKET         0xA5
+
+/* REJECT reasons */
+#define REJECT_BAD_VERSION 1
+#define REJECT_BAD_NAME    2
+#define REJECT_FULL        3
+#define REJECT_NAME_IN_USE 4
+
+#define WELCOME_HAS_DESIGN 0x01
+
+/* static body kinds */
+#define BODY_STAR          1
+#define BODY_PLANET        2
+#define BODY_STATION       3
+#define BODY_ASTEROIDS     4
+#define BODY_NEBULA        5
+#define BODY_BYTES         17     /* u8 kind, fix32 x y z, u32 radius_km */
+
+/* contact kinds */
+#define CK_PLAYER          1
+#define CK_HOSTILE         2
+#define CK_NEUTRAL         3
+#define CK_ROCKET          4
+#define CK_STATION         6
+#define CK_CACHE           7   /* credits left by a destroyed Vex: fly through */
+
+/* STATUS flags */
+#define STF_WARPING        0x01
+#define STF_DOCKED         0x02
+#define STF_COURSE         0x04
+#define STF_THIRD          0x08
+#define STF_OVERHEAT       0x10
+#define STF_BROWNOUT       0x20
+#define STF_ORBIT          0x40
+#define STF_DESTROYED      0x80
+
+#define SHIELDS_NONE       255
+
+/* weapon states */
+#define WS_OK              0
+#define WS_DAMAGED         1
+#define WS_OFFLINE         2
+#define WS_OVERHEATED      3
+
+/* EVENT kinds */
+#define EV_HIT             1
+#define EV_DESTROYED       2
+#define EV_WARP_ENGAGED    3
+#define EV_SECTOR          4
+#define EV_DOCKED          5
+#define EV_RESPAWN         6
+#define EV_LAUNCHED        7
+#define EV_WARP_DROPPED    8
+#define EV_COURSE_DONE     9
+#define EV_CREDITS         10
+
+/* EVENT 8 reasons */
+#define WD_PILOT           0
+#define WD_POWER           1
+#define WD_ENGINE          2
+#define WD_AUTOPILOT       3
+#define WD_RIM             4
+
+/* EVENT HIT damage flags (b >> 8) */
+#define DK_THERMAL         0x01
+#define DK_KINETIC         0x02
+#define DK_EXPLOSIVE       0x04
+#define DK_SHIELDED        0x08
+#define DK_MODULE_LOST     0x80
+
+/* VIEW */
+#define VIEWF_THIRD        0x01
+#define VIEWF_TARGET       0x02
+#define VIEWF_WARP         0x04
+#define OP_LINE            1
+#define OP_DOT             2
+#define OP_DISC            3
+#define OP_RING            4
+#define OP_BRACKET         5
+#define OP_ARROW           6
+#define OP_CROSS           7
+#define OP_SPRITE          8   /* slot, x, y (i16): sprite top-left */
+
+/* Sprites (PROTOCOL.md "SPRITE") */
+#define SPRITE_POOL        16384u
+#define SPRITE_SLOTS       64
+#define SPRITE_CACHE       0x01
+#define SPRITE_SCALE_SHIFT 1
+#define SPRITE_HDR         10
+#define SPRITE_COLORS      16    /* a sprite's colour table (4 bits per pixel) */
+#define ART_BASE           20    /* palette 20..255: the art palette (PALETTE) */
+#define ART_COLORS         (256 - ART_BASE)
+#define NOTICE_MAX         600
+
+/* MESSAGE channels */
+#define CHAN_SYSTEM        0
+#define CHAN_MISSION       1
+#define CHAN_HAIL          2
+
+/* Assets (PROTOCOL.md "Assets") */
+#define ASSET_MAX_TAG      31
+#define ASSET_FMT_MODEL    1
+#define ASSET_FMT_TEXTURE  2
+#define ASSET_FMT_MESH     3
+#define ASSET_FMT_PALETTE  4
+#define ASSET_MAX_LEN      (3u + ASSET_MAX_TEX * ASSET_MAX_TEX)
+#define ASSET_MAX_FACES    96
+#define ASSET_MAX_MESH_EDGES 64
+#define FACE_TWO_SIDED     0x80
+#define FACE_COLOR_MASK    0x1F
+#define ASSET_MAX_VERTS    64
+#define ASSET_MAX_EDGES    128
+#define ASSET_MAX_TEX      64
+/* Players customise only their own ship and their colours; tags 1-6
+ * (scenery in early 1.3 drafts) are retired and refused by the server. */
+#define TAG_SHIP           0
+#define TAG_PALETTE        7
+
+/* Decoded strings are truncated to this many characters for storage (the
+ * full wire string is still consumed). */
+#define PROTO_TEXT_MAX     96
+
+/* catalog limits kept by the client */
+#define MAX_PARTS          20
+#define MAX_FRAMES         6
+#define MAX_TEMPLATES      6
+#define PART_NAME_MAX      16
+#define PART_ABBR_MAX      4
+#define BLURB_MAX          30
+
+typedef struct {
+    uint8_t frame;
+    uint8_t n[NSECT];
+    uint8_t slot[NSECT][MAX_SLOTS];
+} design_t;
+
+typedef struct {
+    uint8_t  major, minor;
+    uint16_t player_id;
+    uint8_t  tick_rate;
+    uint8_t  flags;
+    char     motd[PROTO_TEXT_MAX + 1];
+} msg_welcome_t;
+
+typedef struct {
+    uint8_t reason;
+    char    text[PROTO_TEXT_MAX + 1];
+} msg_reject_t;
+
+/* One static body of the current sector (chart units: fix32 light-seconds
+ * from the sector centre). */
+typedef struct {
+    uint8_t  kind;
+    int32_t  x, y, z;
+    uint32_t radius_km;
+} body_t;
+
+typedef struct {
+    uint8_t        sx, sy;
+    uint16_t       seed;
+    uint8_t        count;
+    uint8_t        stations, stars;
+    const uint8_t *bodies;    /* count x BODY_BYTES, validated */
+} msg_sector_t;
+
+typedef struct {
+    uint8_t structure, armor, heat;
+} wire_section_t;
+
+typedef struct {
+    uint8_t  part, section, state;
+    uint8_t  ammo;            /* ready rounds in the magazine, 255 = n/a */
+    uint8_t  ready;
+    uint16_t reserve;         /* rounds of its ammo in the hold, 0xFFFF = n/a */
+} wire_weapon_t;
+
+#define RESERVE_NA 0xFFFFu
+
+typedef struct {
+    uint16_t       id;
+    uint8_t        sx, sy;
+    int32_t        x, y, z;        /* fix32 ls */
+    uint8_t        heading;
+    uint8_t        flags;
+    uint32_t       speed, set_speed, max_speed;   /* m/s */
+    uint8_t        warp_set, warp_max, warp_now;  /* x10 */
+    uint8_t        capacitor, shields, hull;
+    wire_section_t sec[NSECT];
+    uint8_t        weapon_sel;
+    uint8_t        nweapons;
+    wire_weapon_t  weapons[MAX_WEAPONS];
+    uint16_t       target_id;
+    uint32_t       target_range;   /* m */
+    uint8_t        target_hull;
+    uint32_t       credits;
+} msg_status_t;
+
+typedef struct {
+    uint8_t  kind;
+    uint16_t a, b;
+} msg_event_t;
+
+typedef struct {
+    uint8_t channel;
+    char    text[PROTO_TEXT_MAX + 1];
+} msg_message_t;
+
+typedef struct {
+    uint8_t sx, sy, hostiles, stations, stars;
+} wire_scan_t;
+
+/* LONGSCAN / VIEW / CONTACTS / catalog payloads are not copied by the
+ * decoder: it validates the bytes and points at them. They stay valid until
+ * the next net_next_frame()/net_pump(), so the consumer copies what it keeps. */
+typedef struct {
+    uint8_t        count;
+    const uint8_t *entries;
+} msg_longscan_t;
+
+typedef struct {
+    uint16_t       tick;
+    uint8_t        flags;
+    uint8_t        count;
+    const uint8_t *prims;     /* validated primitive bytes */
+    uint16_t       len;       /* their total length */
+} msg_view_t;
+
+#define CONTACT_BYTES 12      /* u16 id, u8 kind, i8 rx ry rz, u32 range, u8 bearing, u8 hull */
+typedef struct {
+    uint8_t        count;
+    const uint8_t *entries;   /* count x CONTACT_BYTES */
+} msg_contacts_t;
+
+typedef struct {
+    uint8_t  system, level;
+    uint16_t draw;            /* tenths of PU/s */
+    uint8_t  supplied;        /* 0..100 % */
+} wire_system_t;
+
+typedef struct {
+    uint16_t      gen, gen_max, demand, cap, cap_max;   /* tenths */
+    uint8_t       n;
+    wire_system_t sys[MAX_SYSTEMS];
+} msg_power_t;
+
+typedef struct {
+    uint8_t        count;     /* entries in the message */
+    const uint8_t *p;         /* validated payload (starts after count) */
+    uint16_t       len;
+    uint32_t       credits;   /* FRAMES only */
+} msg_list_t;
+
+typedef struct {
+    uint8_t  mode, ok;
+    uint32_t price;
+    int32_t  charge;
+    uint32_t credits;
+    uint16_t mass, gen, draw;       /* gen/draw in tenths of PU/s */
+    uint32_t max_speed;             /* m/s */
+    uint8_t  warp_max;              /* x10 */
+    uint8_t  accel, turn, rockets, shields;   /* rockets: rounds ready in all launchers */
+    uint16_t capacitor;             /* tenths of PU */
+    uint32_t hold_kg;               /* cargo capacity */
+    uint8_t  armor[NSECT];
+    char     text[PROTO_TEXT_MAX + 1];
+} msg_design_result_t;
+
+typedef struct {
+    uint8_t tag, ok;
+    char    text[PROTO_TEXT_MAX + 1];
+} msg_asset_result_t;
+
+/* MARKET: the docked station's supplies (the client keeps MARKET_MAX). */
+#define MARKET_MAX       8
+#define MARKET_WIRE_MAX  16
+#define MARKET_TEXT_MAX  60
+#define STATION_NONE     0xFF
+
+typedef struct {
+    uint8_t  item;
+    char     name[PART_NAME_MAX + 1];
+    uint16_t mass_kg, price, sell, have, max_buy;
+} market_item_t;
+
+typedef struct {
+    uint8_t       station;        /* STATION_NONE = not docked */
+    uint32_t      credits, hold_kg, cargo_kg;
+    uint8_t       count;
+    market_item_t items[MARKET_MAX];
+    char          text[MARKET_TEXT_MAX + 1];
+} msg_market_t;
+
+typedef struct {
+    uint8_t        slot, flags, w, h;
+    uint16_t       base, len, at;
+    const uint8_t *data;      /* this chunk */
+    uint16_t       n;
+} msg_sprite_t;
+
+typedef struct {
+    uint8_t        first, count;   /* entries first .. first+count-1 */
+    const uint8_t *rgb;            /* count x {r, g, b}, in the frame */
+} msg_palette_t;
+
+typedef struct {
+    uint8_t        flags;
+    char           title[PROTO_TEXT_MAX + 1];
+    const uint8_t *text;           /* len bytes in the frame: printable or '\n' */
+    uint16_t       len;            /* <= NOTICE_MAX */
+} msg_notice_t;
+
+typedef struct {
+    uint8_t type;
+    union {
+        msg_welcome_t       welcome;
+        msg_reject_t        reject;
+        uint16_t            pong_token;
+        msg_sector_t        sector;
+        msg_status_t        status;
+        msg_event_t         event;
+        msg_message_t       message;
+        msg_longscan_t      longscan;
+        msg_view_t          view;
+        msg_contacts_t      contacts;
+        msg_power_t         power;
+        msg_list_t          list;      /* PARTS, FRAMES, TEMPLATES */
+        msg_design_result_t result;
+        msg_asset_result_t  asset;
+        msg_sprite_t        sprite;
+        msg_palette_t       palette;
+        msg_notice_t        notice;
+        msg_market_t        market;
+    } u;
+} proto_msg_t;
+
+typedef enum {
+    PROTO_OK = 0,
+    PROTO_UNKNOWN,   /* type not known to this client */
+    PROTO_MALFORMED, /* payload too short / out of range */
+} proto_result_t;
+
+/* Decode one frame body (type byte already split off). Trailing bytes past
+ * a known message's fields are ignored for forward compatibility. */
+proto_result_t proto_decode(uint8_t type, const uint8_t *payload,
+                            uint16_t len, proto_msg_t *out);
+
+void proto_longscan_entry(const msg_longscan_t *ls, uint8_t i, wire_scan_t *e);
+void proto_sector_body(const msg_sector_t *s, uint8_t i, body_t *b);
+
+/* Little-endian readers for validated buffers (VIEW prims, CONTACTS). */
+int16_t  proto_i16(const uint8_t *p);
+uint32_t proto_u32(const uint8_t *p);
+
+/* Payload bytes of a VIEW op after the op byte; 0 = unknown op. */
+uint8_t proto_op_size(uint8_t op);
+
+/* ---- catalog entries (read from a validated msg_list_t) -------------- */
+typedef struct {
+    uint8_t  id;
+    char     name[PART_NAME_MAX + 1];
+    char     abbr[PART_ABBR_MAX + 1];
+    uint8_t  cat, mass;
+    uint16_t cost;            /* credits */
+    int16_t  power;           /* tenths of PU/s, > 0 generator */
+    uint8_t  mask;
+    char     blurb[BLURB_MAX + 1];
+} part_t;
+
+typedef struct {
+    uint8_t  id;
+    char     name[PART_NAME_MAX + 1];
+    uint8_t  slots[NSECT];
+    uint16_t structure, keel, mass;
+    uint16_t cost;            /* credits */
+} frame_t;
+
+typedef struct {
+    char     name[PART_NAME_MAX + 1];
+    char     blurb[BLURB_MAX + 1];
+    design_t design;
+} template_t;
+
+/* Each fills at most max entries and returns how many were stored. For
+ * TEMPLATES, *current receives the saved design and *has_current is set. */
+uint8_t proto_read_parts(const msg_list_t *l, part_t *out, uint8_t max);
+uint8_t proto_read_frames(const msg_list_t *l, frame_t *out, uint8_t max);
+uint8_t proto_read_templates(const msg_list_t *l, template_t *out, uint8_t max,
+                             design_t *current, bool *has_current);
+
+/* Encoders write a complete frame (length header included) into out and
+ * return its total size in bytes; 0 on invalid arguments. out must hold
+ * PROTO_ENC_MAX bytes. */
+#define PROTO_ENC_MAX (PROTO_HDR_LEN + 2 + 2 * (ASSET_MAX_TAG + 1))
+uint8_t proto_enc_hello(uint8_t *out, const char *name);
+uint8_t proto_enc_ping(uint8_t *out, uint16_t token);
+uint8_t proto_enc_bye(uint8_t *out);
+uint8_t proto_enc_input(uint8_t *out, uint8_t seq, uint16_t controls);
+uint8_t proto_enc_scan(uint8_t *out);
+uint8_t proto_enc_action(uint8_t *out, uint8_t action);
+uint8_t proto_enc_view_ack(uint8_t *out, uint16_t tick);
+uint8_t proto_enc_power_set(uint8_t *out, uint8_t system, uint8_t level);
+uint8_t proto_enc_course(uint8_t *out, uint8_t sx, uint8_t sy, uint8_t body);
+/* TRADE: count > 0 buys, < 0 sells, 0 asks for the MARKET */
+uint8_t proto_enc_trade(uint8_t *out, uint8_t item, int16_t count);
+uint8_t proto_enc_design(uint8_t *out, uint8_t mode, const design_t *d);
+/* entries: n x {u8 tag, u8 format}, n <= ASSET_MAX_TAG + 1 */
+uint8_t proto_enc_manifest(uint8_t *out, const uint8_t *entries, uint8_t n);
+/* ASSET: writes the 8-byte header (length, type, tag, total, at) for a
+ * chunk of n bytes of an asset value of `total` bytes; the chunk's bytes
+ * follow it on the wire unchanged. n <= PROTO_ASSET_CHUNK. */
+#define PROTO_ASSET_HDR   8
+#define PROTO_ASSET_CHUNK (PROTO_MAX_LEN - 1u - 5u)
+uint8_t proto_enc_asset_header(uint8_t *out, uint8_t tag, uint16_t total,
+                               uint16_t at, uint16_t n);
+
+/* Check a model asset value (format byte first, as stored in the AppVar
+ * and sent in ASSET): counts within limits and length consistent. */
+bool proto_model_ok(const uint8_t *v, uint16_t len);
+/* Check a solid mesh asset value (format 3: verts, faces, edges). */
+bool proto_mesh_ok(const uint8_t *v, uint16_t len);
+/* Check a texture asset value (format byte, w, h, w*h pixels). */
+bool proto_texture_ok(const uint8_t *v, uint16_t len);
+/* Check a palette asset value (format byte, count 1..236, count x RGB). */
+bool proto_palette_ok(const uint8_t *v, uint16_t len);
+
+/* True for a character allowed in a wire string (0x20-0x7E). */
+static inline bool proto_char_ok(char c)
+{
+    return c >= 0x20 && c <= 0x7E;
+}
+
+const char *proto_reject_reason(uint8_t reason);
+
+#endif

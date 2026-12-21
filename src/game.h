@@ -1,0 +1,127 @@
+/*
+ * ExpanCE client world model, filled from decoded server messages.
+ *
+ * The server renders: the client keeps the latest VIEW draw list and radar
+ * CONTACTS as raw (already validated) bytes and redraws them every frame,
+ * with its own HUD built from STATUS. Protocol 1.3 adds the sector chart
+ * (SECTOR bodies), the power state (POWER) and a small cache of LONGSCAN
+ * results for the 256 x 256 galaxy.
+ */
+#ifndef EXPANCE_GAME_H
+#define EXPANCE_GAME_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "proto.h"
+
+#define LOG_LINES      4
+#define LOG_LINE_LEN   40   /* 8x8 font, 320 px */
+#define VIEW_BUF       PROTO_MAX_LEN
+#define HIT_FLASH      12   /* frames a struck section stays highlighted */
+#define SCAN_CACHE     96   /* remembered sectors (2 LONGSCANs' worth) */
+
+#define SCAN_KNOWN     0x01 /* LONGSCAN data received */
+#define SCAN_VISITED   0x02 /* the ship has been there */
+
+typedef struct {
+    char    text[LOG_LINE_LEN + 1];
+    uint8_t channel;
+    uint8_t msg;      /* message serial: wrapped lines share one */
+} log_line_t;
+
+typedef struct {
+    uint8_t sx, sy;
+    uint8_t flags;    /* SCAN_* ; 0 = free slot */
+    uint8_t hostiles, stations, stars;
+} scan_cell_t;
+
+typedef struct {
+    /* session */
+    uint16_t player_id;
+    uint8_t  tick_rate;
+    uint8_t  welcome_flags;
+    char     motd[PROTO_TEXT_MAX + 1];
+    bool     launched;
+    bool     have_sector, have_status, have_view, have_power;
+    uint32_t credits;             /* wallet: FRAMES / DESIGN_RESULT / STATUS */
+
+    /* shipyard catalog */
+    uint8_t    nparts, nframes, ntemplates;
+    part_t     parts[MAX_PARTS];
+    frame_t    frames[MAX_FRAMES];
+    template_t templates[MAX_TEMPLATES];
+    design_t   saved;
+    bool       has_saved;
+    uint8_t    catalog_have;      /* bit0 parts, bit1 frames, bit2 templates */
+    msg_design_result_t result;   /* last DESIGN_RESULT */
+    bool       have_result;
+
+    /* sector chart */
+    uint8_t  sx, sy;
+    uint16_t seed;
+    uint8_t  nbodies;
+    body_t   bodies[PROTO_MAX_BODIES];
+
+    /* own ship */
+    msg_status_t st;
+    uint8_t  hit_flash[NSECT];    /* frames left of a hit highlight */
+    msg_power_t power;
+    msg_market_t market;          /* last MARKET (station supplies + hold) */
+    bool     have_market;
+
+    /* autopilot course as last set by this client */
+    bool     course_set;
+    uint8_t  course_sx, course_sy, course_body;
+
+    /* latest VIEW (validated primitive bytes) */
+    uint8_t  view_flags;
+    uint8_t  view_count;
+    uint16_t view_len;
+    uint32_t view_ms;
+    uint16_t view_frames;         /* VIEWs received (for a fps readout) */
+    uint16_t view_tick;           /* tick of the newest VIEW */
+    bool     view_ack_due;        /* VIEW_ACK owed to the server */
+    uint8_t  view[VIEW_BUF];
+
+    /* latest CONTACTS */
+    uint8_t  ncontacts;
+    uint8_t  contacts[MAX_CONTACTS * CONTACT_BYTES];
+
+    /* galaxy knowledge (sparse: the galaxy has 65536 sectors) */
+    scan_cell_t scan[SCAN_CACHE];
+    uint8_t  scan_next;           /* round-robin replacement */
+
+    /* message log, newest at index 0 */
+    log_line_t log[LOG_LINES];
+    uint32_t log_ms;
+    uint8_t  log_msg;
+
+    uint32_t credit_flash_ms;     /* last credits gain (HUD highlight) */
+    uint16_t rtt_ms;
+} world_t;
+
+extern world_t world;
+
+void game_reset(void);
+/* Apply one decoded server message. */
+void game_apply(const proto_msg_t *m, uint32_t now);
+void game_log(uint8_t channel, const char *text);
+bool game_catalog_ready(void);
+const part_t *game_part(uint8_t id);
+const frame_t *game_frame(uint8_t id);
+/* Cached LONGSCAN data for a sector, or NULL. */
+const scan_cell_t *game_scan(uint8_t sx, uint8_t sy);
+/* "Planet 2": kind + ordinal among bodies of that kind, as the server
+ * names them. Writes at most 12 chars + NUL; returns dst. */
+char *game_body_name(char *dst, uint8_t i, bool short_name);
+/* Per-frame timers (hit flashes). */
+void game_age_effects(void);
+/* Remember a course this client asked for (shown on the map). */
+void game_set_course(uint8_t sx, uint8_t sy, uint8_t body);
+
+extern const char *const section_names[NSECT];
+extern const char *const section_short[NSECT];
+extern const char *const system_names[NSYSTEMS];
+
+#endif
