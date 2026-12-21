@@ -419,6 +419,11 @@ proto_result_t proto_decode(uint8_t type, const uint8_t *payload,
     case MSG_PONG:
         out->u.pong_token = rd_u16(&r);
         break;
+    case MSG_LOGIN:
+        out->u.login.expires = rd_u16(&r);
+        rd_str(&r, out->u.login.url, PROTO_TEXT_MAX);
+        rd_str(&r, out->u.login.code, LOGIN_CODE_MAX);
+        break;
     case MSG_SECTOR:
         return dec_sector(&r, &out->u.sector);
     case MSG_STATUS:
@@ -826,6 +831,8 @@ const char *proto_reject_reason(uint8_t reason)
     case REJECT_BAD_NAME:    return "Callsign not accepted";
     case REJECT_FULL:        return "Server is full";
     case REJECT_NAME_IN_USE: return "Callsign already in use";
+    case REJECT_LOGIN_FAILED: return "Sign-in failed";
+    case REJECT_NAME_OWNED:  return "Callsign belongs to another account";
     default:                 return "Rejected by server";
     }
 }

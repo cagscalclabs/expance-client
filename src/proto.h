@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        3
+#define PROTO_MINOR        4
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -100,6 +100,7 @@
 #define MSG_WELCOME        0x81
 #define MSG_REJECT         0x82
 #define MSG_PONG           0x83
+#define MSG_LOGIN          0x84
 #define MSG_SECTOR         0x90
 #define MSG_STATUS         0x92
 #define MSG_EVENT          0x93
@@ -123,6 +124,8 @@
 #define REJECT_BAD_NAME    2
 #define REJECT_FULL        3
 #define REJECT_NAME_IN_USE 4
+#define REJECT_LOGIN_FAILED 5
+#define REJECT_NAME_OWNED  6
 
 #define WELCOME_HAS_DESIGN 0x01
 
@@ -264,6 +267,14 @@ typedef struct {
     uint8_t reason;
     char    text[PROTO_TEXT_MAX + 1];
 } msg_reject_t;
+
+/* LOGIN: sign in on another device before WELCOME */
+#define LOGIN_CODE_MAX 16
+typedef struct {
+    uint16_t expires;                    /* seconds */
+    char     url[PROTO_TEXT_MAX + 1];    /* no scheme */
+    char     code[LOGIN_CODE_MAX + 1];
+} msg_login_t;
 
 /* One static body of the current sector (chart units: fix32 light-seconds
  * from the sector centre). */
@@ -432,6 +443,7 @@ typedef struct {
     union {
         msg_welcome_t       welcome;
         msg_reject_t        reject;
+        msg_login_t         login;
         uint16_t            pong_token;
         msg_sector_t        sector;
         msg_status_t        status;

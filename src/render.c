@@ -2178,6 +2178,38 @@ void render_handshake(const char *host, uint16_t port, uint8_t step,
     frame_end();
 }
 
+void render_login(const char *url, const char *code, uint16_t secs_left, uint32_t t)
+{
+    char buf[24];
+    char *p;
+    uint8_t rows;
+
+    frame_begin();
+    draw_starfield(0xC0DEu, (int16_t)(t >> 2), 0, 240);
+    gfx_SetTextScale(2, 2);
+    text_center("SIGN IN", 12, C_CYAN);
+    gfx_SetTextScale(1, 1);
+
+    text_center("On a phone or computer, open", 44, C_GREY);
+    rows = text_center_wrap(url, 58, C_WHITE, 3);
+    text_center("and enter this code:", 66 + rows * 10, C_GREY);
+
+    gfx_SetTextScale(3, 3);
+    text_center(code, 96 + rows * 10, C_YELLOW);
+    gfx_SetTextScale(1, 1);
+
+    p = buf;
+    memcpy(p, "Expires in ", 11);
+    p = fmt_uint(p + 11, secs_left / 60u, 1);
+    *p++ = ':';
+    p = fmt_uint(p, secs_left % 60u, 2);
+    *p = '\0';
+    text_center(buf, 150, C_GREY);
+    text_center((t & 512) ? "Waiting for approval..." : "Waiting for approval", 170, C_DIM);
+    text_center("CLEAR cancels", 220, C_DIM);
+    frame_end();
+}
+
 void render_notice(const char *title, const char *line1, const char *line2,
                    const char *hint)
 {

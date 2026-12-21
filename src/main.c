@@ -2,7 +2,7 @@
  * ExpanCE -- TI-84 Plus CE client.
  *
  * State machine:
- *   TITLE -> SERVERS -> CONNECT -> HANDSHAKE -> SHIPYARD -> PLAY <-> MAP / POWER
+ *   TITLE -> SERVERS -> CONNECT -> HANDSHAKE [sign-in] -> SHIPYARD -> PLAY <-> MAP / POWER
  *                                                            |  (ship lost =
  *                                                            |   overlay until
  *                                                            v   the respawn)
@@ -59,6 +59,7 @@
 #define PING_MS           5000u
 #define SERVER_SILENCE_MS 10000u
 #define WELCOME_TIMEOUT_MS 10000u
+#define LOGIN_GRACE_MS    15000u /* after the code expires, if no REJECT came */
 #define FRAMES_PER_LOOP   16
 
 typedef enum {
@@ -96,6 +97,12 @@ static uint16_t conn_port;
 static uint8_t hs_step;
 static bool welcomed;
 static uint32_t hs_start_ms, last_rx_ms, last_input_ms, last_ping_ms;
+
+/* sign-in (LOGIN before WELCOME): copied out of msg, which later frames reuse */
+static bool login_active;
+static uint32_t login_until_ms;
+static char login_url[PROTO_TEXT_MAX + 1];
+static char login_code[LOGIN_CODE_MAX + 1];
 static uint16_t last_ctl;
 static uint8_t input_seq;
 static map_view_t map;
@@ -312,6 +319,7 @@ static void begin_handshake(void)
     uint32_t now = now_ms();
 
     welcomed = false;
+    login_active = false;
     game_reset();
     hs_step = 0;
     state = ST_HANDSHAKE;
@@ -385,6 +393,7 @@ static bool process_frames(uint32_t now)
                 return false;
             }
             welcomed = true;
+            login_active = false;
             /* a server that answered: remember it (RAM copy now, quick;
              * archived when the program exits) */
             save_remember(&save, conn_host, conn_port, name_field);
@@ -396,6 +405,14 @@ static bool process_frames(uint32_t now)
                 go_notice("UPLOAD FAILED", net_error(), "Could not send EXPASSET");
                 return false;
             }
+            break;
+        case MSG_LOGIN:
+            if (welcomed)
+                break;                      /* only meaningful before WELCOME */
+            strcpy(login_url, msg.u.login.url);
+            strcpy(login_code, msg.u.login.code);
+            login_until_ms = now + (uint32_t)msg.u.login.expires * 1000u;
+            login_active = true;
             break;
         case MSG_REJECT:
             end_session(false);
@@ -430,19 +447,48 @@ static bool process_frames(uint32_t now)
     return true;
 }
 
+/* Signing in: show the URL and code, keep the server's idle timer fed with
+ * PING, and wait for WELCOME or REJECT (CLEAR cancels, handled by the
+ * caller). */
+static void update_login(uint32_t now)
+{
+    uint32_t left = (int32_t)(login_until_ms - now) > 0 ? login_until_ms - now : 0;
+
+    if (net_state() != NET_CONNECTED) {
+        go_notice("DISCONNECTED", net_error(), NULL);
+        end_session(false);
+        return;
+    }
+    if (!left && (uint32_t)(now - login_until_ms) > LOGIN_GRACE_MS) {
+        end_session(true);
+        go_notice("SIGN-IN EXPIRED", "The code expired before approval", NULL);
+        return;
+    }
+    if ((uint32_t)(now - last_ping_ms) >= PING_MS) {
+        uint8_t buf[PROTO_ENC_MAX];
+        send_frame(proto_enc_ping(buf, (uint16_t)now), buf);
+        last_ping_ms = now;
+    }
+    render_login(login_url, login_code, (uint16_t)(left / 1000u), now);
+}
+
 static void update_handshake(uint32_t now)
 {
     const char *detail = "";
     net_state_t ns;
 
     if (input_pressed(6, kb_Clear)) {
-        end_session(welcomed);
+        end_session(welcomed || login_active);
         state = ST_CONNECT;
         return;
     }
     net_pump();
     if (!process_frames(now))
         return;
+    if (login_active && !welcomed) {
+        update_login(now);
+        return;
+    }
     if (welcomed && game_catalog_ready()) {
         state = ST_SHIPYARD;
         shipyard_enter();
