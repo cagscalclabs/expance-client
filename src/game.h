@@ -83,6 +83,8 @@ typedef struct {
     uint8_t  view_turn;           /* deg/s the pilot's steering turns at; 0 = no prediction */
     uint8_t  view_own_at;         /* its own-ship primitives (stay put when panned) */
     uint8_t  view_own_n;
+    uint8_t  view_in_seq;         /* the INPUT it reflects, held view_in_age ms */
+    uint16_t view_in_age;
     uint8_t  view_count;
     uint16_t view_len;
     uint32_t view_ms;
@@ -127,10 +129,11 @@ char *game_body_name(char *dst, uint8_t i, bool short_name);
 /* Per-frame timers (hit flashes). */
 void game_age_effects(void);
 /* Turn prediction: until the next VIEW shows it, pan the stored VIEW by
- * how far the pilot's steering (ctl, CTL_ bits) has turned the ship since
- * the inputs that VIEW reflects. Call once per flight pass, before
- * drawing. */
-void game_predict(uint16_t ctl, uint32_t now);
+ * how far the pilot's steering (the controls sent in INPUT) has turned the
+ * ship since the moment that VIEW shows. game_input_sent: every INPUT, as
+ * it is sent. game_predict: once per flight pass, before drawing. */
+void game_input_sent(uint8_t seq, uint16_t ctl, uint32_t now);
+void game_predict(uint32_t now);
 /* Remember a course this client asked for (shown on the map). */
 void game_set_course(uint8_t sx, uint8_t sy, uint8_t body);
 

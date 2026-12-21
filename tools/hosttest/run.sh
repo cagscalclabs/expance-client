@@ -7,7 +7,8 @@
 #     must name a loaded slot
 #  2. decode the client's encoder output with the server's protocol module
 #  3. the save file (EXPSAVE) encoder/parser
-#  4. the lwIP heap margin of the last build (tools/check_heap.sh)
+#  4. turn prediction (game.c) against a simulated server with network jitter
+#  5. the lwIP heap margin of the last build (tools/check_heap.sh)
 set -e
 cd "$(dirname "$0")"
 cc -std=c99 -Wall -Wextra -g -fsanitize=address,undefined -Istub -I../../src -o /tmp/expance_proto_check proto_check.c \
@@ -27,6 +28,9 @@ fi
 cc -std=c99 -Wall -Wextra -DEXPANCE_HOST_TEST -Istub -I../../src -o /tmp/expance_save_check \
     save_check.c ../../src/save.c
 /tmp/expance_save_check
+cc -std=c99 -Wall -Wextra -g -fsanitize=address,undefined -Istub -I../../src -o /tmp/expance_pred_check \
+    pred_check.c ../../src/game.c ../../src/proto.c -lm
+/tmp/expance_pred_check
 
 # lwIP heap floor vs. the release build's .bss (skipped if not built)
 if [ -f ../../bin/EXPANCE.map ]; then ../check_heap.sh ../../bin/EXPANCE.map; fi

@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        5
+#define PROTO_MINOR        6
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -356,6 +356,8 @@ typedef struct {
     uint8_t        turn;      /* deg/s the pilot's steering turns at; 0 = no prediction */
     uint8_t        own_at;    /* prims own_at .. own_at+own_n-1: the own ship */
     uint8_t        own_n;
+    uint8_t        in_seq;    /* the newest INPUT the server had applied */
+    uint16_t       in_age;    /* ms it had been in effect at the view's time */
     uint8_t        count;
     const uint8_t *prims;     /* validated primitive bytes */
     uint16_t       len;       /* their total length */

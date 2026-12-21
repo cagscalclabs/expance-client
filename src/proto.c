@@ -255,6 +255,8 @@ static proto_result_t dec_view(reader_t *r, msg_view_t *m)
     m->turn = rd_u8(r);
     m->own_at = rd_u8(r);
     m->own_n = rd_u8(r);
+    m->in_seq = rd_u8(r);
+    m->in_age = rd_u16(r);
     m->count = rd_u8(r);
     if (r->bad || m->count > MAX_PRIMS ||
         (m->own_n && (unsigned)m->own_at + m->own_n > m->count))
