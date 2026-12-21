@@ -44,7 +44,7 @@ static int encode_all(void)
     }
     fwrite(out, 1, proto_enc_hello(out, "Kai"), stdout);
     fwrite(out, 1, proto_enc_ping(out, 0xBEEF), stdout);
-    fwrite(out, 1, proto_enc_input(out, 7, 0x0121), stdout);
+    fwrite(out, 1, proto_enc_input(out, 7, 0x0121, 0xBEEF), stdout);
     fwrite(out, 1, proto_enc_scan(out), stdout);
     fwrite(out, 1, proto_enc_action(out, 3), stdout);
     fwrite(out, 1, proto_enc_view_ack(out, 0x1234), stdout);

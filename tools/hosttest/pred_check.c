@@ -1,15 +1,19 @@
-/* Host check of turn prediction (game.c) against a simulated server:
- * INPUTs reach it after a jittered delay and steer from the moment they
- * arrive; it draws 16 VIEWs a second (one DOT that a far point at yaw 0
- * would occupy), each saying which INPUT it reflects (in_seq) and for how
- * long (in_age); they reach the client after a render and network delay.
- * The client runs passes of 35-70 ms with scripted keys.
+/* Host check of turn prediction (game.c) against a simulated server.
+ * INPUTs reach it after a jittered delay (and, like lwIP's Nagle algorithm
+ * on the calculator, sometimes a pass later still); it steers from the
+ * moment each arrives and, when the next one arrives, makes the old
+ * controls' turn last exactly as long as the client held them (INPUT t).
+ * It draws 16 VIEWs a second (one DOT where a far point at yaw 0 is), each
+ * saying which INPUT it reflects (in_seq) and how long that INPUT's controls
+ * had turned the ship (in_age); they reach the client after a render and
+ * network delay. The client runs passes of 35-70 ms with scripted keys.
  *
- * Measured: snaps, the screen motion of a pass not explained by the
- * pilot's own steering since the last pass. Jitter makes the server hold a
- * key a little longer or shorter than the pilot did, which a new VIEW then
- * corrects, so some snapping is real; without in_seq/in_age matching (the
- * round-trip guess) it is several times worse. */
+ * Measured: snaps, screen motion in a pass not explained by the pilot's
+ * own steering since the last pass. With the server steering by arrival
+ * time instead (1.6), jitter changes how far the ship turns and every new
+ * VIEW pulls the picture back. Also checked: the server's final heading
+ * matches the client's.
+ */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,7 +34,9 @@ static double rnd(double a, double b) { return a + (b - a) * rand() / (double)RA
 
 static uint16_t keys(uint32_t t)        /* a hold, a tap, a short turn, jinks */
 {
-    t %= 3000;
+    if (t < 500)
+        return 0;                       /* VIEWs (and the turn rate) first */
+    t = (t - 500) % 3000;
     if (t < 700) return CTL_YAW_RIGHT;
     if (t >= 1000 && t < 1060) return CTL_YAW_LEFT;
     if (t >= 1300 && t < 1420) return CTL_YAW_LEFT;
@@ -40,13 +46,14 @@ static uint16_t keys(uint32_t t)        /* a hold, a tap, a short turn, jinks */
 
 static int yaw(uint16_t c) { return ((c & CTL_YAW_RIGHT) ? 1 : 0) - ((c & CTL_YAW_LEFT) ? 1 : 0); }
 
-static struct { double at; uint8_t seq; uint16_t ctl; } in_q[MAXEV];
+static struct { double at, sent; uint8_t seq; uint16_t ctl; } in_q[MAXEV];
 static struct { double at, theta; uint8_t seq; uint16_t age; } v_q[MAXEV];
 
-/* Returns the worst snap in px; *rate gets px/s of snapping. */
-static double run(int echo, double lo, double hi, double *rate)
+/* Returns the worst snap in px; *rate gets px/s of snapping, *drift how
+ * far (deg) the server's heading ends from the client's. */
+static double run(int replay, double lo, double hi, double *rate, double *drift)
 {
-    double srv_theta = 0, srv_t = 0, srv_seq_at = 0, next_view = 0;
+    double srv_theta = 0, srv_t = 0, srv_held = 0, srv_sent = 0, next_view = 0;
     double t = 0, cli_theta = 0, sum = 0, worst = 0, pth = 0;
     uint16_t srv_ctl = 0, sent = 0xFFFF;
     uint8_t srv_seq = 0, seq = 0;
@@ -62,7 +69,11 @@ static double run(int echo, double lo, double hi, double *rate)
         double dt;
 
         if (k != sent || now - last_send >= 1800u) {
-            in_q[in_n].at = t + rnd(lo, hi);
+            /* Nagle: now and then held until the next pass */
+            in_q[in_n].at = t + rnd(lo, hi) + (rand() % 3 ? 0 : rnd(35, 70));
+            if (in_n && in_q[in_n].at < in_q[in_n - 1].at)
+                in_q[in_n].at = in_q[in_n - 1].at;          /* TCP: in order */
+            in_q[in_n].sent = t;
             in_q[in_n].seq = seq;
             in_q[in_n].ctl = k;
             in_n++;
@@ -76,17 +87,23 @@ static double run(int echo, double lo, double hi, double *rate)
             if (at > t)
                 break;
             srv_theta += yaw(srv_ctl) * RATE * (at - srv_t) / 1000.0;
+            srv_held += at - srv_t;
             srv_t = at;
             if (!view) {
+                if (replay && in_i) {    /* the old controls: the client's duration */
+                    double d = (in_q[in_i].sent - srv_sent) - srv_held;
+                    srv_theta += yaw(srv_ctl) * RATE * d / 1000.0;
+                }
                 srv_ctl = in_q[in_i].ctl;
                 srv_seq = in_q[in_i].seq;
-                srv_seq_at = at;
+                srv_sent = in_q[in_i].sent;
+                srv_held = 0;
                 in_i++;
             } else {
                 v_q[v_n].at = at + rnd(5, 25) + rnd(lo, hi);
                 v_q[v_n].theta = srv_theta;
-                v_q[v_n].seq = echo ? srv_seq : (uint8_t)(srv_seq + 128);
-                v_q[v_n].age = (uint16_t)(at - srv_seq_at);
+                v_q[v_n].seq = srv_seq;
+                v_q[v_n].age = (uint16_t)srv_held;
                 v_n++;
                 next_view += 62.5;
             }
@@ -124,21 +141,24 @@ static double run(int echo, double lo, double hi, double *rate)
         t += dt;
     }
     *rate = sum / ((RUN_MS - 1000) / 1000.0);
+    *drift = fabs(srv_theta - cli_theta);
     return worst;
 }
 
 int main(void)
 {
     static const double lat[3][3] = {   /* one-way ms lo, hi; worst snap allowed */
-        {20, 30, 5}, {30, 80, 20}, {60, 160, 60},
+        {20, 30, 3}, {30, 80, 3}, {60, 160, 3},
     };
     int i, bad = 0;
     for (i = 0; i < 3; i++) {
-        double r1, r0, w1 = run(1, lat[i][0], lat[i][1], &r1), w0 = run(0, lat[i][0], lat[i][1], &r0);
-        printf("predict: one-way %3.0f-%3.0f ms: snaps %5.1f px/s (worst %3.0f px); "
-               "round-trip guess %5.1f px/s (worst %3.0f px)\n",
-               lat[i][0], lat[i][1], r1, w1, r0, w0);
-        if (w1 > lat[i][2] || r1 * 2 > r0)
+        double r1, r0, d1, d0;
+        double w1 = run(1, lat[i][0], lat[i][1], &r1, &d1);
+        double w0 = run(0, lat[i][0], lat[i][1], &r0, &d0);
+        printf("predict: one-way %3.0f-%3.0f ms: snaps %5.1f px/s (worst %3.0f px), heading off "
+               "%4.2f deg; steering by arrival: %5.1f px/s (worst %3.0f px), %4.2f deg\n",
+               lat[i][0], lat[i][1], r1, w1, d1, r0, w0, d0);
+        if (w1 > lat[i][2] || d1 > 0.1)
             bad = 1;
     }
     if (bad)

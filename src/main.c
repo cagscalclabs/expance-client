@@ -583,7 +583,7 @@ static void send_controls(uint16_t ctl, uint32_t now)
 {
     uint8_t buf[PROTO_ENC_MAX];
     if (ctl != last_ctl || (uint32_t)(now - last_input_ms) >= KEEPALIVE_MS) {
-        send_frame(proto_enc_input(buf, input_seq, ctl), buf);
+        send_frame(proto_enc_input(buf, input_seq, ctl, (uint16_t)now), buf);
         game_input_sent(input_seq++, ctl, now);
         last_ctl = ctl;
         last_input_ms = now;

@@ -115,9 +115,11 @@ summary: time, shots, hits and accuracy, damage dealt and taken, kills.
 The server sends 16 views a second. Between them the client pans the last
 view while you steer (turn prediction, from the turn rate the server
 reports), so the picture answers the arrows at once instead of a round
-trip later. Each view says which of your inputs it reflects, so the pan
-starts from exactly the moment the view shows; the server turns your ship
-the moment an input arrives, not at its next tick. Map distances are in
+trip later. Each input carries the calculator's clock, and the server
+replays your key presses with their exact timing, so network delays change
+when your ship turns but never how far. Each view says which of your inputs
+it reflects, so the client knows exactly what the view shows and pans only
+by what you have turned since. Map distances are in
 light-seconds, written "lt-sec".
 
 While your ship is destroyed, the flight view shows "SHIP LOST" until the

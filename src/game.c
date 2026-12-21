@@ -334,39 +334,34 @@ static void apply_longscan(const msg_longscan_t *ls)
 
 /* ---- turn prediction -------------------------------------------------
  * The steering's turn, integrated as screen pan (1/16 px; a far point
- * moves FOCAL px per radian, FOCAL ~277 as on the server), is kept for the
- * last ~second. It follows the controls as sent in INPUT: they switch on
- * the server when the INPUT arrives, here when it is sent. A VIEW says which
- * INPUT it reflects (in_seq) and how long that INPUT had been held at the
- * view's moment (in_age), so the moment it shows is, on this clock, when
- * that INPUT was sent plus in_age. The stored VIEW is panned by what was
- * turned since then. */
-#define PRED_HIST   32
+ * moves FOCAL px per radian, FOCAL ~277 as on the server), following the
+ * controls as sent in INPUT. The server replays that timeline exactly (each
+ * INPUT's controls last as long as they did here), so a VIEW's orientation
+ * is ours when we sent INPUT in_seq, turned on by its controls for in_age
+ * ms. The stored VIEW is panned by where our steering has the ship beyond
+ * that. An INPUT we have no record of: no pan (no guessing). */
 #define PRED_SENT   16
-#define PRED_MAX_PX 80                  /* never pan further than this */
+#define PRED_MAX_PX 160                 /* never pan further than this (half the screen) */
 static struct {
-    uint32_t t;
-    int32_t  ax, ay;
-} pred_hist[PRED_HIST];
-static uint8_t  pred_head, pred_fill;
+    int32_t  ax, ay;                    /* the pan when it was sent */
+    uint16_t ctl;
+    uint8_t  seq;
+} pred_sent[PRED_SENT];                 /* INPUTs sent, newest at head - 1 */
+static uint8_t  pred_sent_head, pred_sent_fill;
 static int32_t  pred_ax, pred_ay;       /* integrated pan, 1/16 px */
 static uint32_t pred_last;
+static bool     pred_started;           /* pred_last is set */
 static uint16_t pred_ctl;               /* the controls last sent */
 static int      pred_dx, pred_dy;       /* px panned into world.view now */
-static struct {
-    uint32_t t;
-    uint8_t  seq;
-} pred_sent[PRED_SENT];                 /* INPUTs sent: when */
-static uint8_t  pred_sent_head, pred_sent_fill;
 
 static void pred_reset(void)
 {
-    pred_head = pred_fill = 0;
+    pred_sent_head = pred_sent_fill = 0;
     pred_ax = pred_ay = 0;
     pred_last = 0;
+    pred_started = false;
     pred_ctl = 0;
     pred_dx = pred_dy = 0;
-    pred_sent_head = pred_sent_fill = 0;
 }
 
 static void pan16(uint8_t *p, int d)
@@ -400,57 +395,39 @@ static void pan_view(int dx, int dy)
     }
 }
 
-/* Integrate the sent controls' turn up to now and record it. */
+/* Pan (1/16 px) that controls `ctl` turn in `ms` at the VIEW's turn rate. */
+static void pred_turn(uint16_t ctl, uint32_t ms, int32_t *ax, int32_t *ay)
+{
+    /* deg/s x ms x (277 px/rad x pi/180 / 1000 x 16) = x 0.0773 */
+    int32_t step = (int32_t)world.view_turn * (int32_t)ms * 79 / 1024;
+    int yaw = ((ctl & CTL_YAW_RIGHT) ? 1 : 0) - ((ctl & CTL_YAW_LEFT) ? 1 : 0);
+    int pitch = ((ctl & CTL_PITCH_UP) ? 1 : 0) - ((ctl & CTL_PITCH_DOWN) ? 1 : 0);
+    *ax -= yaw * step;                  /* nose right: the world slides left */
+    *ay += pitch * step;                /* nose up: the world slides down */
+}
+
+/* Integrate the sent controls' turn up to now. */
 static void pred_advance(uint32_t now)
 {
-    uint32_t dt = pred_last ? now - pred_last : 0;
-
+    uint32_t dt = pred_started ? now - pred_last : 0;
     if (dt > 500u)
         dt = 500u;                     /* a long stall: the pan is capped anyway */
     pred_last = now;
-    if (world.view_turn && dt) {
-        /* deg/s x ms x (277 px/rad x pi/180 / 1000 x 16) = x 0.0773 */
-        int32_t step = (int32_t)world.view_turn * (int32_t)dt * 79 / 1024;
-        int yaw = ((pred_ctl & CTL_YAW_RIGHT) ? 1 : 0) - ((pred_ctl & CTL_YAW_LEFT) ? 1 : 0);
-        int pitch = ((pred_ctl & CTL_PITCH_UP) ? 1 : 0) - ((pred_ctl & CTL_PITCH_DOWN) ? 1 : 0);
-        pred_ax -= yaw * step;          /* nose right: the world slides left */
-        pred_ay += pitch * step;        /* nose up: the world slides down */
-    }
-    pred_hist[pred_head].t = now;
-    pred_hist[pred_head].ax = pred_ax;
-    pred_hist[pred_head].ay = pred_ay;
-    pred_head = (uint8_t)((pred_head + 1) % PRED_HIST);
-    if (pred_fill < PRED_HIST)
-        pred_fill++;
+    pred_started = true;
+    pred_turn(pred_ctl, dt, &pred_ax, &pred_ay);
 }
 
 void game_input_sent(uint8_t seq, uint16_t ctl, uint32_t now)
 {
     pred_advance(now);                 /* the old controls turned until now */
     pred_ctl = ctl;
-    pred_sent[pred_sent_head].t = now;
+    pred_sent[pred_sent_head].ax = pred_ax;
+    pred_sent[pred_sent_head].ay = pred_ay;
+    pred_sent[pred_sent_head].ctl = ctl;
     pred_sent[pred_sent_head].seq = seq;
     pred_sent_head = (uint8_t)((pred_sent_head + 1) % PRED_SENT);
     if (pred_sent_fill < PRED_SENT)
         pred_sent_fill++;
-}
-
-/* The moment the stored VIEW shows, on this clock. */
-static uint32_t pred_basis(void)
-{
-    uint8_t i;
-    int lat;
-    for (i = 0; i < pred_sent_fill; i++) {      /* newest first */
-        uint8_t k = (uint8_t)((pred_sent_head + PRED_SENT - 1 - i) % PRED_SENT);
-        if (pred_sent[k].seq == world.view_in_seq)
-            return pred_sent[k].t + world.view_in_age;
-    }
-    /* not one of ours (sent before this session's history): about a round
-     * trip, less the ~45 ms the server looks ahead, before it arrived */
-    lat = (int)world.rtt_ms - 40;
-    if (lat < 0) lat = 0;
-    if (lat > 500) lat = 500;
-    return world.view_ms - (uint32_t)lat;
 }
 
 void game_predict(uint32_t now)
@@ -460,31 +437,18 @@ void game_predict(uint32_t now)
 
     pred_advance(now);
     if (world.view_turn && world.have_view) {
-        uint32_t basis = pred_basis();
-        int32_t bx = pred_ax, by = pred_ay;
-        /* the pan at `basis`: interpolated between the samples around it
-         * (the controls were constant between them, so this is exact) */
-        for (i = 0; i < pred_fill; i++) {   /* newest first */
-            uint8_t k = (uint8_t)((pred_head + PRED_HIST - 1 - i) % PRED_HIST);
-            int32_t since = (int32_t)(basis - pred_hist[k].t);
-            if (since >= 0) {
-                if (i) {
-                    uint8_t n = (uint8_t)((k + 1) % PRED_HIST);
-                    int32_t span = (int32_t)(pred_hist[n].t - pred_hist[k].t);
-                    bx = pred_hist[k].ax;
-                    by = pred_hist[k].ay;
-                    if (span > 0) {
-                        bx += (pred_hist[n].ax - bx) * since / span;
-                        by += (pred_hist[n].ay - by) * since / span;
-                    }
-                }
-                break;                      /* i == 0: basis is now or later */
+        for (i = 0; i < pred_sent_fill; i++) {      /* newest first */
+            uint8_t k = (uint8_t)((pred_sent_head + PRED_SENT - 1 - i) % PRED_SENT);
+            if (pred_sent[k].seq == world.view_in_seq) {
+                /* what the VIEW shows: our pan when we sent it, turned on
+                 * by its controls for in_age ms */
+                int32_t bx = pred_sent[k].ax, by = pred_sent[k].ay;
+                pred_turn(pred_sent[k].ctl, world.view_in_age, &bx, &by);
+                dx = (int)((pred_ax - bx) / 16);
+                dy = (int)((pred_ay - by) / 16);
+                break;
             }
-            bx = pred_hist[k].ax;           /* older than the history: oldest */
-            by = pred_hist[k].ay;
         }
-        dx = (int)((pred_ax - bx) / 16);
-        dy = (int)((pred_ay - by) / 16);
         if (dx > PRED_MAX_PX) dx = PRED_MAX_PX;
         if (dx < -PRED_MAX_PX) dx = -PRED_MAX_PX;
         if (dy > PRED_MAX_PX) dy = PRED_MAX_PX;

@@ -723,13 +723,15 @@ uint8_t proto_enc_bye(uint8_t *out)
     return 3;
 }
 
-uint8_t proto_enc_input(uint8_t *out, uint8_t seq, uint16_t controls)
+uint8_t proto_enc_input(uint8_t *out, uint8_t seq, uint16_t controls, uint16_t t)
 {
-    uint8_t *p = frame_begin(out, MSG_INPUT, 3);
+    uint8_t *p = frame_begin(out, MSG_INPUT, 5);
     p[0] = seq;
     p[1] = (uint8_t)(controls & 0xFF);
     p[2] = (uint8_t)(controls >> 8);
-    return 6;
+    p[3] = (uint8_t)(t & 0xFF);
+    p[4] = (uint8_t)(t >> 8);
+    return 8;
 }
 
 uint8_t proto_enc_scan(uint8_t *out)

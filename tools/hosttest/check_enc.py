@@ -17,7 +17,7 @@ MODEL = P.WireModel(((60, 0, 0), (-30, 40, 0), (-30, -40, 0)),
 _w = P.Writer()
 MODEL.write(_w)
 VALUE = bytes(_w.buf)
-EXPECT = [P.Hello(P.PROTO_MAJOR, P.PROTO_MINOR, "Kai"), P.Ping(0xBEEF), P.Input(7, 0x0121),
+EXPECT = [P.Hello(P.PROTO_MAJOR, P.PROTO_MINOR, "Kai"), P.Ping(0xBEEF), P.Input(7, 0x0121, 0xBEEF),
           P.Scan(), P.ActionMsg(3), P.ViewAck(0x1234), P.DesignMsg(1, DESIGN),
           P.PowerSet(P.System.SHIELDS, 4), P.Course(129, 127, 0xFF), P.Course(3, 250, 2),
           P.Trade(1, 12), P.Trade(1, -300), P.Target(0x1234, 1), P.Target(0, 0),

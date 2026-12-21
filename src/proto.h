@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        6
+#define PROTO_MINOR        7
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -357,7 +357,7 @@ typedef struct {
     uint8_t        own_at;    /* prims own_at .. own_at+own_n-1: the own ship */
     uint8_t        own_n;
     uint8_t        in_seq;    /* the newest INPUT the server had applied */
-    uint16_t       in_age;    /* ms it had been in effect at the view's time */
+    uint16_t       in_age;    /* ms its controls had turned the ship by this view */
     uint8_t        count;
     const uint8_t *prims;     /* validated primitive bytes */
     uint16_t       len;       /* their total length */
@@ -535,7 +535,8 @@ uint8_t proto_read_templates(const msg_list_t *l, template_t *out, uint8_t max,
 uint8_t proto_enc_hello(uint8_t *out, const char *name);
 uint8_t proto_enc_ping(uint8_t *out, uint16_t token);
 uint8_t proto_enc_bye(uint8_t *out);
-uint8_t proto_enc_input(uint8_t *out, uint8_t seq, uint16_t controls);
+/* t: now_ms() when sent (wraps); the server replays the steering timeline */
+uint8_t proto_enc_input(uint8_t *out, uint8_t seq, uint16_t controls, uint16_t t);
 uint8_t proto_enc_scan(uint8_t *out);
 uint8_t proto_enc_action(uint8_t *out, uint8_t action);
 uint8_t proto_enc_view_ack(uint8_t *out, uint16_t tick);
