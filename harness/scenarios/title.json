@@ -1,9 +1,0 @@
-{
-  "description": "Launch EXPANCE and screenshot the title screen",
-  "network": false,
-  "gif": false,
-  "steps": [
-    {"seconds": 2},
-    {"screenshot": "title"}
-  ]
-}

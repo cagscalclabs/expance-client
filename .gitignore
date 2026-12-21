@@ -4,6 +4,5 @@
 # editor / OS cruft
 .DS_Store
 *.swp
-tools/hosttest/blit_vectors.h
 /tools/blittest/bin/
 /tools/blittest/obj/

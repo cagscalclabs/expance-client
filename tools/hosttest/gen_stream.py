@@ -1,12 +1,13 @@
 """Write a realistic server->client byte stream: catalog, the test asset
 pack (manifest + chunked upload), launch, sprites, combat, power, long-range scan, then a
 course that engages warp and crosses a sector edge."""
+import os
 import struct
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(Path.home() / "Repositories/expance-server"))
+sys.path.insert(0, os.environ["EXPANCE_SERVER_DIR"])
 sys.path.insert(0, str(HERE.parent))
 from expance_server import protocol as P, ships as SH, session as SS  # noqa: E402
 from expance_server.galaxy import LS, SECTOR_HALF, Galaxy  # noqa: E402

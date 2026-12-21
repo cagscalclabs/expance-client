@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Decode the client's encoder output (proto_check --enc) with the server's
-protocol module and compare against the expected messages."""
+"""Regenerate fixtures/enc.bin (run by regen.sh, needs the server's protocol
+module): the frames the client's encoders (proto_check --enc) must produce,
+encoded by the server. With client output on stdin it instead decodes it and
+names the mismatched messages."""
 import os
 import sys
 from pathlib import Path
 
-SERVER = Path(os.environ.get("EXPANCE_SERVER_DIR", Path.home() / "Repositories/expance-server"))
-sys.path.insert(0, str(SERVER))
+sys.path.insert(0, os.environ["EXPANCE_SERVER_DIR"])
 
 from expance_server import protocol as P  # noqa: E402
 
@@ -23,6 +24,12 @@ EXPECT = [P.Hello(P.PROTO_MAJOR, P.PROTO_MINOR, "Kai"), P.Ping(0xBEEF), P.Input(
           P.AssetManifest([(0, 1), (7, 4), (0, 2)]), P.Asset(0, 20, 0, VALUE),
           P.Asset(0, P.MAX_ASSET_LEN, P.MAX_FRAME - 1 - P.ASSET_CHUNK_HDR, b"\x05\x06\xff"),
           P.Bye()]
+
+if sys.argv[1:] == ["--write"]:
+    out = Path(__file__).resolve().parent / "fixtures" / "enc.bin"
+    out.write_bytes(b"".join(P.encode(m) for m in EXPECT))
+    print(f"wrote {out.name}: {len(EXPECT)} frames")
+    sys.exit(0)
 
 got = [P.decode(t, p) for t, p in P.FrameDecoder().feed(sys.stdin.buffer.read())]
 bad = [(e, g) for e, g in zip(EXPECT, got) if e != g]

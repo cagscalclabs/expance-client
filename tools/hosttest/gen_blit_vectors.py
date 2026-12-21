@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-SERVER = Path(os.environ.get("EXPANCE_SERVER_DIR", Path.home() / "Repositories/expance-server"))
+SERVER = Path(os.environ["EXPANCE_SERVER_DIR"])
 sys.path.insert(0, str(SERVER))
 from expance_server import raster as R  # noqa: E402
 

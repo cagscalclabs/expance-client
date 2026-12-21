@@ -1,5 +1,6 @@
 #!/bin/sh
-# Host build of the client's real proto.c:
+# Host build of the client's real proto.c, against the fixtures in
+# fixtures/ (regenerate them with regen.sh from a server checkout):
 #  1. decode simulated server streams (one per starter template), which
 #     include the test asset pack, sprites, warp and a sector crossing;
 #     every sprite must pass the client's own checks and every SPRITE op
@@ -12,10 +13,17 @@ cd "$(dirname "$0")"
 cc -std=c99 -Wall -Wextra -g -fsanitize=address,undefined -Istub -I../../src -o /tmp/expance_proto_check proto_check.c \
     ../../src/proto.c ../../src/sprites.c
 for t in 0 1 2 3; do
-    python3 gen_stream.py $t > /tmp/expance_stream.bin
+    gunzip -c fixtures/stream$t.bin.gz > /tmp/expance_stream.bin
     /tmp/expance_proto_check < /tmp/expance_stream.bin
 done
-/tmp/expance_proto_check --enc | python3 check_enc.py
+/tmp/expance_proto_check --enc > /tmp/expance_enc.bin
+if cmp -s /tmp/expance_enc.bin fixtures/enc.bin; then
+    echo "encoders: output matches fixtures/enc.bin"
+else
+    echo "encoders: output differs from fixtures/enc.bin" >&2
+    echo "  (with a server checkout: EXPANCE_SERVER_DIR=... python3 check_enc.py < /tmp/expance_enc.bin)" >&2
+    exit 1
+fi
 cc -std=c99 -Wall -Wextra -DEXPANCE_HOST_TEST -Istub -I../../src -o /tmp/expance_save_check \
     save_check.c ../../src/save.c
 /tmp/expance_save_check

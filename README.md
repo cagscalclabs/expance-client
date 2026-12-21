@@ -6,14 +6,15 @@ person or cockpit) through a continuous 256 x 256 galaxy of sectors, fight Vex
 raiders with lasers and rockets, dock at Waypoint stations, manage your
 generator's power budget, and fly at sublight or warp (2^N c). The
 server does the 3-D projection and sends ready-to-draw primitives; the
-calculator draws them and the HUD. The authoritative game server is
-`~/Repositories/expance-server`. Ship design and damage rules are in the
-server's `SHIPS.md`.
+calculator draws them and the HUD. The authoritative game server is a
+separate project, [expance-server](https://github.com/cagscalclabs/expance-server);
+ship design and damage rules are in its `SHIPS.md`.
 
 - `PROTOCOL.md` is the wire protocol (1.3, TCP 7470, little-endian framing).
   Versions are X.Y: Y goes up with every private change, X on a formal release.
-  It must stay byte-identical to the server's copy; check with
-  `tools/check_protocol.sh`.
+  It must stay byte-identical to the server's copy (the server's is
+  authoritative); with a server checkout at hand,
+  `tools/check_protocol.sh <server dir>` compares them.
 - Written in C with the CE toolchain, graphx, keypadc and the lwIP-CE
   networking library (loaded dynamically as the `LWIP` library).
 
@@ -34,8 +35,8 @@ server's host and port.
 
 1. Install the CE C libraries (`clibs.8xg`: LibLoad, graphx, keypadc, ...).
 2. Install lwIP-CE: send `lwip.8xv`, `lwIPINST.8xp` and every `LWIP.*.8xv`, run
-   `INSTALL`, and wait for "Successfully installed". The release files are in
-   `lwip-ce/tests/common/`.
+   `INSTALL`, and wait for "Successfully installed". The files come with an
+   lwIP-CE release.
 3. Send `bin/EXPANCE.8xp` (it goes to archive) and run `EXPANCE`. A session
    needs about 16 KB of free RAM for the temporary sprite pool AppVar
    (`EXPSPR`); keep big variables archived.
