@@ -18,11 +18,11 @@
  * VIEW draw lists it receives plus its own HUD.
  *
  * Flight keys (held): arrows pitch/yaw, 4/6 roll, 2nd fire.
- * One-shot: +/- speed (warp factor in warp), WINDOW warp on/off, DEL all
+ * One-shot: +/- speed (warp factor in warp), x warp on/off, DEL all
  * stop, MODE weapon group, ALPHA next target, ZOOM camera 1st/3rd person,
- * GRAPH sector map + sensors, TRACE power management, Y= dock at a station
- * or orbit a planet (again: leave orbit; docked: station supplies), CLEAR
- * leave.
+ * GRAPH sector map + sensors (left/right: celestial / tactical), TRACE power
+ * management, Y= dock at a station or orbit a planet (again: leave orbit;
+ * docked: station supplies), WINDOW refit (docked), CLEAR leave.
  * GRAPH / TRACE again goes back to the view of space.
  */
 #include <stdbool.h>
@@ -344,6 +344,32 @@ static void begin_handshake(void)
 }
 
 /* Drain received frames. Returns false if the session ended. */
+#ifdef EXPANCE_PROBE
+static uint32_t dec_t0;
+static int8_t dec_kind = -1;
+static void dec_close(void)
+{
+    if (dec_kind >= 0) {
+        probe_tk[dec_kind] += probe_ticks() - dec_t0;
+        probe_n[dec_kind]++;
+        dec_kind = -1;
+    }
+}
+static void dec_open(uint8_t type)
+{
+    dec_close();
+    dec_kind = type == MSG_VIEW ? PT_VIEW : type == MSG_STATUS ? PT_STATUS
+             : type == MSG_CONTACTS ? PT_CONTACTS : type == MSG_SPRITE ? PT_SPRITE
+             : type == MSG_POWER ? PT_POWER : PT_OTHER;
+    dec_t0 = probe_ticks();
+}
+#define DEC_OPEN(t) dec_open(t)
+#define DEC_CLOSE() dec_close()
+#else
+#define DEC_OPEN(t) do { } while (0)
+#define DEC_CLOSE() do { } while (0)
+#endif
+
 static bool process_frames(uint32_t now)
 {
     uint8_t type, n, refill = 0;
@@ -351,14 +377,24 @@ static bool process_frames(uint32_t now)
     uint16_t len;
 
     for (n = 0; n < FRAMES_PER_LOOP; n++) {
-        net_frame_result_t fr = net_next_frame(&type, &payload, &len);
+        net_frame_result_t fr;
         proto_result_t pr;
+
+        DEC_CLOSE();
+        fr = net_next_frame(&type, &payload, &len);
 
         if (fr == NET_FRAME_NONE) {
             /* the 2 KiB ring empties fast when sprites stream in: refill
              * it from lwIP a couple of times before giving up the pass,
-             * but only while data is still arriving (a pump costs ms) */
-            if (refill++ >= 2 || !net_pump())
+             * but only when the last pump left data behind (it filled the
+             * ring). A pump costs ~5 ms of lwIP/USB servicing even when
+             * nothing has arrived. */
+            if (refill++ >= 2 || !net_rx_backlog())
+                break;
+#ifdef EXPANCE_PROBE
+            probe_n[PT_REFILL]++;
+#endif
+            if (!net_pump())
                 break;
             n--;                 /* uint8_t: wraps back with the n++ */
             continue;
@@ -368,6 +404,7 @@ static bool process_frames(uint32_t now)
             go_notice("PROTOCOL ERROR", "Invalid frame length from server", NULL);
             return false;
         }
+        DEC_OPEN(type);
         pr = proto_decode(type, payload, len, &msg);
         if (pr == PROTO_UNKNOWN) {
             if (!welcomed) {
@@ -444,6 +481,7 @@ static bool process_frames(uint32_t now)
             break;
         }
     }
+    DEC_CLOSE();
     return true;
 }
 
@@ -691,6 +729,15 @@ static void send_trade(uint8_t item, int16_t count)
 
 static uint8_t market_sel;
 
+/* [window] while docked: the shipyard, rebuilding the ship where it sits. */
+static void go_refit(void)
+{
+    state = ST_SHIPYARD;
+    shipyard_enter();
+    shipyard.refit = true;
+    world.have_result = false;
+}
+
 /* [y=]: docked, the station's Supplies screen; in flight, ask the server
  * to dock at a station or orbit a planet in range (or leave orbit). */
 static void press_yequ(void)
@@ -739,8 +786,15 @@ static void update_play(uint32_t now)
         send_action(ACT_NEXT_TARGET);
     if (input_pressed(1, kb_Zoom))
         send_action(ACT_CAMERA);
-    if (input_pressed(1, kb_Window))
+    if (input_pressed(6, kb_Mul))
         send_action(ACT_WARP);
+    if (input_pressed(1, kb_Window)) {
+        if (world.st.flags & STF_DOCKED) {
+            go_refit();
+            return;
+        }
+        game_log(CHAN_SYSTEM, "Refit: dock at a station first.");
+    }
     if (input_pressed(1, kb_Del))
         send_action(ACT_ALL_STOP);
     if (input_repeat(6, kb_Add))
@@ -753,24 +807,80 @@ static void update_play(uint32_t now)
             return;
         PROBE_LAP(PR_NET);
     }
+    game_predict(input_controls(), now);
     game_age_effects();
     render_play(now);
 }
 
+static void send_target(uint16_t id, uint8_t flags)
+{
+    uint8_t buf[PROTO_ENC_MAX];
+    send_frame(proto_enc_target(buf, id, flags), buf);
+}
+
+static uint16_t contact_id(uint8_t i)
+{
+    const uint8_t *c = &world.contacts[i * CONTACT_BYTES];
+    return (uint16_t)(c[0] | (c[1] << 8));
+}
+
+/* Tactical: pick a ship; ALPHA locks it, ENTER locks it and intercepts. */
+static void update_map_tactical(void)
+{
+    static uint8_t idx[MAX_CONTACTS];
+    uint8_t n = map_ships(idx), at = 0, i;
+
+    for (i = 0; i < n; i++)
+        if (contact_id(idx[i]) == map.ship)
+            at = i;
+    if (n && input_repeat(7, kb_Up) && at > 0)
+        at--;
+    if (n && input_repeat(7, kb_Down) && at + 1 < n)
+        at++;
+    map.ship = n ? contact_id(idx[at]) : 0;
+    if (!map.ship)
+        return;
+    if (input_pressed(2, kb_Alpha))
+        send_target(map.ship, 0);
+    if (input_pressed(6, kb_Enter)) {
+        send_target(map.ship, TARGET_INTERCEPT);
+        world.course_set = false;    /* a ship, not a body: the footer says so */
+        go_play();
+    }
+}
+
 static void update_map_chart(void)
 {
-    if (input_repeat(7, kb_Up) && map.sel > 0)
-        map.sel--;
-    if (input_repeat(7, kb_Down) && map.sel + 1 < world.nbodies)
-        map.sel++;
+    if (input_pressed(7, kb_Left) || input_pressed(7, kb_Right)) {
+        static uint8_t other_zoom = MAP_ZOOM_DEFAULT;   /* the other mode's zoom */
+        uint8_t z = map.zoom;
+        map.tactical = !map.tactical;
+        map.zoom = other_zoom;
+        other_zoom = z;
+        if (map.tactical) {          /* fit the farthest ship on the chart */
+            static uint8_t idx[MAX_CONTACTS];
+            uint8_t n = map_ships(idx);
+            uint32_t far = 30000UL;
+            while (n--) {
+                uint32_t r = proto_u32(&world.contacts[idx[n] * CONTACT_BYTES + 6]);
+                if (r > far)
+                    far = r;
+            }
+            map.zoom = map_fit_zoom(far);
+        }
+    }
     if (input_repeat(6, kb_Add) && map.zoom > 0)
         map.zoom--;
     if (input_repeat(6, kb_Sub) && map.zoom + 1 < MAP_ZOOMS)
         map.zoom++;
-    if (input_repeat(7, kb_Left) && power_level(SYS_SENSORS) > 0)
-        send_power(SYS_SENSORS, (uint8_t)(power_level(SYS_SENSORS) - 1));
-    if (input_repeat(7, kb_Right) && power_level(SYS_SENSORS) < LEVEL_MAX)
-        send_power(SYS_SENSORS, (uint8_t)(power_level(SYS_SENSORS) + 1));
+    if (map.tactical) {
+        update_map_tactical();
+        return;
+    }
+    if (input_repeat(7, kb_Up) && map.sel > 0)
+        map.sel--;
+    if (input_repeat(7, kb_Down) && map.sel + 1 < world.nbodies)
+        map.sel++;
     if (input_pressed(6, kb_Enter) && map.sel < world.nbodies) {
         send_course(world.sx, world.sy, map.sel);
         go_play();
@@ -830,10 +940,7 @@ static void update_market(uint32_t now)
         return;
     }
     if (input_pressed(1, kb_Window)) {  /* refit the docked ship */
-        state = ST_SHIPYARD;
-        shipyard_enter();
-        shipyard.refit = true;
-        world.have_result = false;
+        go_refit();
         return;
     }
     if (world.have_market && mk->count) {
@@ -1004,14 +1111,58 @@ int main(void)
             loops++;
             if ((uint32_t)(now - last_report) >= 1000u) {
                 dbg_printf("probe t=%lu st=%u loops=%u worst=%ums rx=%lu txq=%u "
-                           "net=%lu view=%lu hud=%lu swap=%lu pump=%lu spr=%lu fill=%lu views=%lu\n",
+                           "net=%lu view=%lu hud=%lu swap=%lu pump=%lu spr=%lu fill=%lu open=%lu px=%lu views=%lu\n",
                            (unsigned long)now, state, loops, worst,
                            (unsigned long)net_probe_rx(), net_probe_tx(),
                            (unsigned long)probe_ms[PR_NET], (unsigned long)probe_ms[PR_VIEW],
                            (unsigned long)probe_ms[PR_HUD], (unsigned long)probe_ms[PR_SWAP],
                            (unsigned long)probe_ms[PR_PUMP], (unsigned long)probe_ms[PR_SPR],
                            (unsigned long)probe_ms[PR_FILL],
+                           (unsigned long)probe_ms[PR_OPEN], (unsigned long)probe_ms[PR_PX],
                            (unsigned long)world.view_frames);
+                {
+                    static uint32_t last_rx;
+                    uint32_t rx = net_probe_rx();
+                    char *q = probe_text[0];
+                    unsigned svc_ms = (unsigned)(probe_tk[PT_SVC] * 1000u / 32768u);
+                    memcpy(q, "fps ", 4);
+                    q = fmt_uint(q + 4, loops, 1);
+                    memcpy(q, " net ", 5);
+                    q = fmt_u32(q + 5, probe_ms[PR_NET]);
+                    memcpy(q, " svc ", 5);
+                    q = fmt_uint(q + 5, svc_ms, 1);
+                    *q++ = '/';
+                    q = fmt_uint(q, probe_n[PT_SVC], 1);
+                    memcpy(q, " rx ", 4);
+                    q = fmt_u32(q + 4, rx - last_rx);
+                    *q = '\0';
+                    last_rx = rx;
+                    q = probe_text[1];
+                    memcpy(q, "view ", 5);
+                    q = fmt_u32(q + 5, probe_ms[PR_VIEW]);
+                    memcpy(q, " spr ", 5);
+                    q = fmt_u32(q + 5, probe_ms[PR_SPR]);
+                    memcpy(q, " hud ", 5);
+                    q = fmt_u32(q + 5, probe_ms[PR_HUD]);
+                    memcpy(q, " fill ", 6);
+                    q = fmt_u32(q + 6, probe_ms[PR_FILL]);
+                    *q = '\0';
+                }
+                {
+                    static const char *const pt_name[PT_N] = {
+                        "svc", "state", "read", "tx", "IDLE", "BUSY", "refill",
+                        "view", "status", "contacts", "sprite", "power", "other",
+                        "sigs", "measure", "diff", "closure", "clear", "ovl", "huddraw" };
+                    uint8_t k;
+                    (void)pt_name;               /* dbg_printf is empty without DEBUG */
+                    dbg_printf("  ticks:");
+                    for (k = 0; k < PT_N; k++)
+                        dbg_printf(" %s=%lums/%u", pt_name[k],
+                                   (unsigned long)(probe_tk[k] * 1000u / 32768u), probe_n[k]);
+                    dbg_printf("\n");
+                    memset(probe_tk, 0, sizeof probe_tk);
+                    memset(probe_n, 0, sizeof probe_n);
+                }
                 memset(probe_ms, 0, sizeof probe_ms);
                 loops = worst = 0;
                 last_report = now;
@@ -1038,6 +1189,7 @@ int main(void)
         case ST_POPUP:     update_popup(now); break;
         default:           state = ST_QUIT; break;
         }
+        net_flush();          /* this pass's INPUT / VIEW_ACK / PING: one packet */
     }
 
     end_session(true);

@@ -29,6 +29,13 @@ void sprites_receive(const msg_sprite_t *m);
 /* Draw sprite `slot` with its top-left at (x, y); unloaded slots are
  * skipped. Clipped to the VIEW viewport. */
 void sprites_draw(uint8_t slot, int x, int y);
+/* Bumped whenever any slot's pixels or size may have changed: a cached
+ * frame drawn with older sprites is stale. */
+extern uint8_t sprites_gen;
+
+/* Screen size of a loaded sprite (its pixels times its scale); false if
+ * the slot is not loaded. */
+bool sprites_size(uint8_t slot, int *w, int *h);
 
 /* How many slots are loaded; whether one is (diagnostics, host tests). */
 uint8_t sprites_loaded(void);

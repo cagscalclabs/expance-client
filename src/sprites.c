@@ -1,4 +1,5 @@
 #include "sprites.h"
+#include "util.h"
 
 #include <string.h>
 
@@ -23,10 +24,12 @@ typedef struct {
  * pointer afresh. */
 static slot_t  slots[SPRITE_SLOTS];
 static bool    pool_ready;
+uint8_t        sprites_gen;
 
 void sprites_reset(void)
 {
     memset(slots, 0, sizeof slots);
+    sprites_gen++;
 }
 
 bool sprites_open(void)
@@ -41,6 +44,7 @@ bool sprites_open(void)
 #ifdef EXPANCE_PROBE
     {
         void *f;
+        (void)f;
         dbg_printf("sprites_open: h=%u ready=%u size=%u free=%lu\n", h, pool_ready,
                    ti_GetSize(h), (unsigned long)os_MemChk(&f));
     }
@@ -124,6 +128,7 @@ void sprites_receive(const msg_sprite_t *m)
     uint8_t i, h;
     slot_t *s = &slots[m->slot];
 
+    sprites_gen++;
     if (!pool_ready)
         return;
     h = ti_Open(SPRITE_APPVAR, "r+");
@@ -167,13 +172,36 @@ void sprites_draw(uint8_t slot, int x, int y)
     size = (int)s->w << shift;
     if (x >= VIEW_W || y >= VIEW_H || x + size <= 0 || y + ((int)s->h << shift) <= 0)
         return;
-    h = ti_Open(SPRITE_APPVAR, "r");
-    if (!h)
-        return;
-    if (ti_Seek(s->base, SEEK_SET, h) != EOF)
+    {
+        PROBE_T0();
+        h = ti_Open(SPRITE_APPVAR, "r");
+        if (!h)
+            return;
+        if (ti_Seek(s->base, SEEK_SET, h) == EOF) {
+            ti_Close(h);
+            return;
+        }
+        PROBE_LAP(PR_OPEN);
+#ifdef EXPANCE_PROBE
+        probe_ms[PR_PX] += ((uint32_t)s->w * s->h) << (2 * shift);
+#endif
         sprite_blit((const uint8_t *)ti_GetDataPtr(h), s->h, x, y, shift,
                     &gfx_vbuffer[0][0], VIEW_H);
-    ti_Close(h);
+        ti_Close(h);
+    }
+}
+
+bool sprites_size(uint8_t slot, int *w, int *h)
+{
+    const slot_t *s;
+    uint8_t shift;
+    if (slot >= SPRITE_SLOTS || !slots[slot].loaded)
+        return false;
+    s = &slots[slot];
+    shift = (uint8_t)((s->flags >> SPRITE_SCALE_SHIFT) & 3u);
+    *w = (int)s->w << shift;
+    *h = (int)s->h << shift;
+    return true;
 }
 
 bool sprites_slot_loaded(uint8_t slot)

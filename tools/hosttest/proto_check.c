@@ -54,6 +54,8 @@ static int encode_all(void)
     fwrite(out, 1, proto_enc_course(out, 3, 250, 2), stdout);
     fwrite(out, 1, proto_enc_trade(out, 1, 12), stdout);
     fwrite(out, 1, proto_enc_trade(out, 1, -300), stdout);
+    fwrite(out, 1, proto_enc_target(out, 0x1234, TARGET_INTERCEPT), stdout);
+    fwrite(out, 1, proto_enc_target(out, 0, 0), stdout);
     fwrite(out, 1, proto_enc_manifest(out, manifest, 3), stdout);
     n = proto_enc_asset_header(out, TAG_SHIP, sizeof model, 0, sizeof model);
     fwrite(out, 1, n, stdout);

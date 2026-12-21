@@ -7,8 +7,12 @@
 #include "shipyard.h"
 #include "sprites.h"
 #include "util.h"
+#ifdef EXPANCE_VERIFY_REDRAW
+#include <debug.h>
+#endif
 
 #include <math.h>
+#include <stddef.h>
 #include <string.h>
 
 #include <graphx.h>
@@ -119,10 +123,130 @@ static void draw_starfield(uint16_t seed, int16_t cx, int16_t cy, uint8_t h)
     }
 }
 
+/* ---- tiles -----------------------------------------------------------
+ * The flight view is tracked in 16 x 16 tiles (20 columns x 12 rows, one
+ * bit per tile). Each buffer remembers the VIEW ops it last drew and a hash
+ * of the overlays drawn over them; a play frame only clears and redraws the
+ * tiles where those differ (see render_play). */
+#define DT_SHIFT 4
+#define DT_ROWS  (VIEW_H >> DT_SHIFT)          /* 12 */
+#define DT_ALL   ((1u << (VIEW_W >> DT_SHIFT)) - 1u)   /* 20 columns */
+typedef unsigned int tmask_t[DT_ROWS];         /* bit c = tile column c */
+static unsigned int *mark;                     /* dirty() records here, or NULL */
+static bool measuring;                         /* overlays: hash + mark, no drawing */
+static unsigned ovl_h;                         /* overlay hash being built */
+static uint8_t draw_buf;                       /* which buffer is being drawn (0/1) */
+
+/* per buffer: the VIEW ops last drawn there and the overlays over them */
+static uint8_t  vc_ops[2][VIEW_BUF];
+static uint16_t vc_len[2];
+static uint8_t  vc_count[2];
+static bool     vc_valid[2];
+static uint8_t  vc_gen[2];
+static unsigned ovl_hash[2];
+static tmask_t  ovl_tiles[2];
+
+#define MIX(h, b) ((h) = (((h) << 3) | ((h) >> 21)) ^ (b))
+
+/* Mark the box (x0, y0)-(x1, y1), inclusive, in the mask m. */
+static void tiles_add(unsigned int *m, int x0, int y0, int x1, int y1)
+{
+    unsigned int bits;
+    int r;
+    if (x1 < 0 || y1 < 0 || x0 >= VIEW_W || y0 >= VIEW_H || x1 < x0 || y1 < y0)
+        return;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= VIEW_W) x1 = VIEW_W - 1;
+    if (y1 >= VIEW_H) y1 = VIEW_H - 1;
+    x0 >>= DT_SHIFT;
+    x1 >>= DT_SHIFT;
+    bits = ((2u << x1) - 1u) & ~((1u << x0) - 1u);
+    for (r = y0 >> DT_SHIFT; r <= (y1 >> DT_SHIFT); r++)
+        m[r] |= bits;
+}
+
+/* Overlay drawing in a play frame: only what touches these tiles is drawn
+ * (the rest is already on screen, unchanged), or everything if NULL. What
+ * is drawn joins the set, so a later overlay it overlaps is drawn again on
+ * top of it. */
+static unsigned int *only;
+
+/* True if the box touches a marked tile of m. */
+static bool tiles_hit(const unsigned int *m, int x0, int y0, int x1, int y1)
+{
+    unsigned int bits;
+    int r;
+    if (x1 < 0 || y1 < 0 || x0 >= VIEW_W || y0 >= VIEW_H)
+        return y0 >= VIEW_H;              /* below the view: not tracked, draw */
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= VIEW_W) x1 = VIEW_W - 1;
+    if (y1 >= VIEW_H) y1 = VIEW_H - 1;
+    bits = ((2u << (x1 >> DT_SHIFT)) - 1u) & ~((1u << (x0 >> DT_SHIFT)) - 1u);
+    for (r = y0 >> DT_SHIFT; r <= (y1 >> DT_SHIFT); r++)
+        if (m[r] & bits)
+            return true;
+    return false;
+}
+
+/* Overlays: record the box while measuring; when drawing, false if it can
+ * be skipped. */
+static bool dirty(int x0, int y0, int x1, int y1)
+{
+    if (mark)
+        tiles_add(mark, x0, y0, x1, y1);
+    if (!only)
+        return true;
+    if (!tiles_hit(only, x0, y0, x1, y1))
+        return false;
+    tiles_add(only, x0, y0, x1, y1);
+    return true;
+}
+
+/* Fill the marked tiles with the background. */
+static void clear_tiles(const unsigned int *m)
+{
+    uint8_t r, c, c0;
+    gfx_SetColor(C_SPACE);
+    for (r = 0; r < DT_ROWS; r++) {
+        unsigned int b = m[r];
+        if (b == DT_ALL) {
+            gfx_FillRectangle_NoClip(0, (uint8_t)(r << DT_SHIFT), VIEW_W, 1u << DT_SHIFT);
+            continue;
+        }
+        for (c = 0; b; ) {
+            while (!(b & 1u)) {
+                b >>= 1;
+                c++;
+            }
+            c0 = c;
+            while (b & 1u) {
+                b >>= 1;
+                c++;
+            }
+            gfx_FillRectangle_NoClip((unsigned)c0 << DT_SHIFT, (uint8_t)(r << DT_SHIFT),
+                                     (unsigned)(c - c0) << DT_SHIFT, 1u << DT_SHIFT);
+        }
+    }
+}
+
 /* ---- text helpers --------------------------------------------------- */
 
 static void text(const char *s, int x, int y, uint8_t color)
 {
+    if (measuring) {
+        const char *q;
+        MIX(ovl_h, (unsigned)x);
+        MIX(ovl_h, (unsigned)y);
+        MIX(ovl_h, color);
+        for (q = s; *q; q++)
+            MIX(ovl_h, (uint8_t)*q);
+        dirty(x, y, x + (int)gfx_GetStringWidth(s), y + 15);
+        return;
+    }
+    if (only && !dirty(x, y, x + (int)gfx_GetStringWidth(s), y + 15))
+        return;
     gfx_SetTextFGColor(color);
     gfx_PrintStringXY(s, x, y);
 }
@@ -203,14 +327,17 @@ static uint8_t text_wrap(const char *s, int x, int y, uint8_t cols, uint8_t colo
 /* The flight HUD (y >= HUD_Y) is redrawn only when what it shows changes:
  * each of the two screen buffers remembers the signature of the HUD it
  * holds. Any other screen invalidates both. */
-static uint32_t hud_sig[2];
-static uint8_t draw_buf;            /* which buffer is being drawn (0/1) */
-
+static uint32_t hud_sig[2], radar_sig[2];
+#define RADAR_X 287
+#define RADAR_Y (HUD_Y + 24)
+#define RADAR_R 21
 static void frame_begin(void)
 {
     gfx_SetTextScale(1, 1);
     gfx_FillScreen(C_SPACE);
     hud_sig[0] = hud_sig[1] = 0;
+    radar_sig[0] = radar_sig[1] = 0;
+    vc_valid[0] = vc_valid[1] = false;
 }
 
 static void frame_end(void)
@@ -329,7 +456,10 @@ static uint8_t channel_color(uint8_t ch)
     switch (ch) {
     case CHAN_MISSION: return C_YELLOW;
     case CHAN_HAIL:    return C_GREEN;
-    default:           return C_LTBLUE;
+    case CHAN_ALERT:   return C_ORANGE;
+    case LOG_DMG_IN:   return C_RED;
+    case LOG_DMG_OUT:  return C_LTBLUE;
+    default:           return C_WHITE;
     }
 }
 
@@ -345,6 +475,7 @@ static uint8_t newest_msg_first_line(void)
 /* ---- server-rendered view (VIEW) ------------------------------------ */
 
 #define rd16 proto_i16
+#define RADAR_RANGE_M 12000UL       /* CONTACTS radar plot scale (63 = this far) */
 
 /* Distance in metres as "850m", "2.45km", "1234km". */
 static char *fmt_range(char *p, uint32_t m)
@@ -384,7 +515,7 @@ static void target_label(int x, int y)
     w = (int)gfx_GetStringWidth(buf);
     if (x - w / 2 < 0) x = w / 2;
     if (x + w / 2 > VIEW_W) x = VIEW_W - w / 2;
-    if (y > VIEW_H - 9) y = VIEW_H - 9;
+    if (y > VIEW_H - 20) y = VIEW_H - 20;      /* clear of the credits line */
     text(buf, x - w / 2, y, C_RED);
 }
 
@@ -425,8 +556,14 @@ static void draw_arrow(uint8_t angle, uint8_t color)
     int tx = x + ((c * 9) >> 7), ty = y + ((s * 9) >> 7);
     int lx = x - ((s * 5) >> 7), ly = y + ((c * 5) >> 7);
     int rx = x + ((s * 5) >> 7), ry = y - ((c * 5) >> 7);
-    gfx_SetColor(color);
-    gfx_FillTriangle(tx, ty, lx, ly, rx, ry);
+    if (measuring) {
+        MIX(ovl_h, angle);
+        MIX(ovl_h, color);
+        dirty(x - 12, y - 12, x + 12, y + 12);
+    } else if (dirty(x - 12, y - 12, x + 12, y + 12)) {
+        gfx_SetColor(color);
+        gfx_FillTriangle(tx, ty, lx, ly, rx, ry);
+    }
     target_label(x - ((c * 18) >> 7), y - ((s * 18) >> 7) - 4);
 }
 
@@ -440,77 +577,160 @@ static void draw_cross(int x, int y, uint8_t s, uint8_t color)
     gfx_SetPixel((uint24_t)x, (uint8_t)y);
 }
 
-/* Draw the stored VIEW, last primitive first (PROTOCOL.md). The bytes were
- * validated on receipt (ops, lengths, colours, texture tags); coordinates
- * are clamped here and every draw goes through clipped routines. */
-static void draw_view(void)
+/* Offsets of the ops in a stored VIEW, the arrow left out (it is drawn with
+ * the overlays, on top; *arrow gets its offset or -1). */
+static uint8_t view_offsets(const uint8_t *v, uint16_t len, uint8_t count,
+                            uint16_t *offs, int *arrow)
 {
-    static uint16_t offs[MAX_PRIMS];
     uint16_t pos = 0;
-    uint8_t n = 0, i;
-    uint32_t pumped = now_ms();
-
-    while (n < world.view_count && pos < world.view_len) {
-        uint8_t sz = proto_op_size(world.view[pos]);
-        if (!sz || pos + 1u + sz > world.view_len)
+    uint8_t n = 0;
+    *arrow = -1;
+    while (count-- && pos < len) {
+        uint8_t sz = proto_op_size(v[pos]);
+        if (!sz || pos + 1u + sz > len)
             break;
-        offs[n++] = pos;
+        if (v[pos] == OP_ARROW)
+            *arrow = (int)pos;
+        else
+            offs[n++] = pos;
         pos = (uint16_t)(pos + 1u + sz);
     }
+    return n;
+}
+
+/* The box an op draws in (inclusive, clamped as the draw clamps), false if
+ * it draws nothing. */
+static bool op_rect(const uint8_t *p, int *x0, int *y0, int *x1, int *y1)
+{
+    int x = rd16(p + 2), y = rd16(p + 4), e;
+    switch (p[0]) {
+    case OP_LINE: {
+        int xb = rd16(p + 6), yb = rd16(p + 8);
+        *x0 = x < xb ? x : xb;
+        *x1 = x < xb ? xb : x;
+        *y0 = y < yb ? y : yb;
+        *y1 = y < yb ? yb : y;
+        return true;
+    }
+    case OP_DOT:
+        e = p[6] < 1 ? 1 : p[6] > 4 ? 4 : p[6];
+        *x0 = x;
+        *y0 = y;
+        *x1 = x + e - 1;
+        *y1 = y + e - 1;
+        return true;
+    case OP_DISC:
+    case OP_RING: {
+        uint16_t r = (uint16_t)rd16(p + 6);
+        if (r > VIEW_R_MAX) r = VIEW_R_MAX;
+        if (!r) r = 1;
+        e = (int)r;
+        break;
+    }
+    case OP_BRACKET:
+        e = p[6] < 3 ? 3 : p[6] > 80 ? 80 : p[6];
+        break;
+    case OP_CROSS:
+        e = p[6] < 4 ? 4 : p[6] > 16 ? 16 : p[6];
+        break;
+    case OP_SPRITE: {
+        int w, h;
+        if (!sprites_size(p[1], &w, &h))
+            return false;
+        *x0 = x;
+        *y0 = y;
+        *x1 = x + w - 1;
+        *y1 = y + h - 1;
+        return true;
+    }
+    default:
+        return false;
+    }
+    *x0 = x - e;
+    *y0 = y - e;
+    *x1 = x + e;
+    *y1 = y + e;
+    return true;
+}
+
+static void op_tiles(unsigned int *m, const uint8_t *p)
+{
+    int x0, y0, x1, y1;
+    if (op_rect(p, &x0, &y0, &x1, &y1))
+        tiles_add(m, x0, y0, x1, y1);
+}
+
+static bool op_same(const uint8_t *a, const uint8_t *b)
+{
+    return a[0] == b[0] && !memcmp(a + 1, b + 1, proto_op_size(a[0]));
+}
+
+/* Draw one op. The bytes were validated on receipt (ops, lengths, colours,
+ * texture tags); coordinates are clamped here and every draw goes through
+ * clipped routines. */
+static void draw_op(const uint8_t *p)
+{
+    uint8_t color = p[1];
+    int x = rd16(p + 2), y = rd16(p + 4);
+    switch (p[0]) {
+    case OP_LINE:
+        gfx_SetColor(color);
+        gfx_Line(x, y, rd16(p + 6), rd16(p + 8));
+        break;
+    case OP_DOT: {
+        uint8_t sz = p[6] < 1 ? 1 : p[6] > 4 ? 4 : p[6];
+        gfx_SetColor(color);
+        gfx_FillRectangle(x, y, sz, sz);
+        break;
+    }
+    case OP_DISC:
+    case OP_RING: {
+        uint16_t r = (uint16_t)rd16(p + 6);
+        if (r > VIEW_R_MAX) r = VIEW_R_MAX;
+        if (!r) r = 1;
+        gfx_SetColor(color);
+        if (p[0] == OP_DISC)
+            gfx_FillCircle(x, y, r);
+        else
+            gfx_Circle(x, y, r);
+        break;
+    }
+    case OP_BRACKET:
+        draw_bracket(x, y, p[6] < 3 ? 3 : p[6] > 80 ? 80 : p[6], color);
+        break;
+    case OP_CROSS:
+        draw_cross(x, y, p[6] < 4 ? 4 : p[6] > 16 ? 16 : p[6], color);
+        break;
+    case OP_SPRITE: {
+        /* p[1] is the slot here, not a colour */
+        PROBE_T0();
+        sprites_draw(p[1], x, y);
+        PROBE_LAP(PR_SPR);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/* Draw the flagged ops of the stored VIEW, last primitive first
+ * (PROTOCOL.md). */
+static void draw_view(const uint16_t *offs, uint8_t n, const uint8_t *flag)
+{
+    uint8_t i, k = 0;
+    uint32_t pumped = now_ms();
     for (i = n; i-- > 0;) {
-        const uint8_t *p = &world.view[offs[i]];
+        if (!flag[i])
+            continue;
         /* a frame full of large faces can take 200+ ms; keep lwIP serviced
          * meanwhile (net_pump only fills the RX ring, so the VIEW being
          * drawn here is untouched) */
-        if ((i & 15) == 15 && (uint32_t)(now_ms() - pumped) >= 60u) {
+        if ((++k & 7) == 0 && (uint32_t)(now_ms() - pumped) >= 60u) {
             net_pump();          /* a pump costs ms: only in a slow frame */
             input_sample();
             pumped = now_ms();
         }
-        uint8_t color = p[1];
-        int x = rd16(p + 2), y = rd16(p + 4);
-        switch (p[0]) {
-        case OP_LINE:
-            gfx_SetColor(color);
-            gfx_Line(x, y, rd16(p + 6), rd16(p + 8));
-            break;
-        case OP_DOT: {
-            uint8_t sz = p[6] < 1 ? 1 : p[6] > 4 ? 4 : p[6];
-            gfx_SetColor(color);
-            gfx_FillRectangle(x, y, sz, sz);
-            break;
-        }
-        case OP_DISC:
-        case OP_RING: {
-            uint16_t r = (uint16_t)rd16(p + 6);
-            if (r > VIEW_R_MAX) r = VIEW_R_MAX;
-            if (!r) r = 1;
-            gfx_SetColor(color);
-            if (p[0] == OP_DISC)
-                gfx_FillCircle(x, y, r);
-            else
-                gfx_Circle(x, y, r);
-            break;
-        }
-        case OP_BRACKET:
-            draw_bracket(x, y, p[6] < 3 ? 3 : p[6] > 80 ? 80 : p[6], color);
-            break;
-        case OP_ARROW:
-            draw_arrow(p[2], color);
-            break;
-        case OP_CROSS:
-            draw_cross(x, y, p[6] < 4 ? 4 : p[6] > 16 ? 16 : p[6], color);
-            break;
-        case OP_SPRITE: {
-            /* p[1] is the slot here, not a colour */
-            PROBE_T0();
-            sprites_draw(p[1], x, y);
-            PROBE_LAP(PR_SPR);
-            break;
-        }
-        default:
-            break;
-        }
+        draw_op(&world.view[offs[i]]);
     }
 }
 
@@ -532,6 +752,32 @@ static void draw_warp_streaks(uint32_t now)
 /* First-person canopy struts. */
 static void draw_cockpit(void)
 {
+    /* drawn all at once: if any corner is drawn, every corner joins the
+     * redraw set (dirty() adds only the boxes it is asked about) */
+    unsigned int *keep = only;
+    bool hit;
+    only = NULL;
+    dirty(0, 0, 36, 36);
+    dirty(VIEW_W - 37, 0, VIEW_W - 1, 36);
+    dirty(0, VIEW_H - 40, 44, VIEW_H - 1);
+    dirty(VIEW_W - 45, VIEW_H - 40, VIEW_W - 1, VIEW_H - 1);
+    only = keep;
+    if (measuring) {
+        MIX(ovl_h, 0xC0);
+        return;
+    }
+    hit = !only || tiles_hit(only, 0, 0, 36, 36) ||
+          tiles_hit(only, VIEW_W - 37, 0, VIEW_W - 1, 36) ||
+          tiles_hit(only, 0, VIEW_H - 40, 44, VIEW_H - 1) ||
+          tiles_hit(only, VIEW_W - 45, VIEW_H - 40, VIEW_W - 1, VIEW_H - 1);
+    if (!hit)
+        return;
+    if (only) {
+        tiles_add(only, 0, 0, 36, 36);
+        tiles_add(only, VIEW_W - 37, 0, VIEW_W - 1, 36);
+        tiles_add(only, 0, VIEW_H - 40, 44, VIEW_H - 1);
+        tiles_add(only, VIEW_W - 45, VIEW_H - 40, VIEW_W - 1, VIEW_H - 1);
+    }
     gfx_SetColor(C_DKCYAN);
     gfx_Line(0, 36, 36, 0);
     gfx_Line(VIEW_W - 1, 36, VIEW_W - 37, 0);
@@ -750,8 +996,18 @@ static void draw_radar(int cx, int cy, uint8_t r)
         int8_t rx = (int8_t)c[3], ry = (int8_t)c[4], rz = (int8_t)c[5];
         int px = cx + (rx * (int)r) / 64, py = cy - (ry * (int)r) / 64;
         int stem = -(rz * (int)r) / 128;
+        /* stay inside the radar's box (a radar-only redraw clears just that) */
+        if (py + stem < cy - (int)r) stem = cy - (int)r - py;
+        if (py + stem > cy + (int)r) stem = cy + (int)r - py;
         uint8_t col = kind == CK_HOSTILE ? C_RED : kind == CK_ROCKET ? C_ORANGE
-                    : kind == CK_STATION ? C_CYAN : kind == CK_CACHE ? C_YELLOW : C_GREEN;
+                    : kind == CK_STATION ? C_CYAN : kind == CK_CACHE ? C_YELLOW
+                    : kind == CK_NEUTRAL ? C_GREY : C_GREEN;
+        if (proto_u32(c + 6) > RADAR_RANGE_M && kind != CK_STATION) {
+            /* beyond the radar: a pixel on the rim, which way to look */
+            gfx_SetColor(col);
+            gfx_SetPixel((uint24_t)px, (uint8_t)py);
+            continue;
+        }
         if (stem) {
             gfx_SetColor(C_GREY);
             gfx_Line(px, py, px, py + stem);
@@ -884,7 +1140,7 @@ static void draw_hud(uint32_t now)
     word = status_word(now, &wc);
     text(word, HUD_R - (int)gfx_GetStringWidth(word), HUD_ROW(3), wc);
 
-    draw_radar(287, HUD_Y + 24, 21);
+    draw_radar(RADAR_X, RADAR_Y, RADAR_R);
 }
 
 static void draw_overlays(uint32_t now)
@@ -917,6 +1173,10 @@ static void draw_overlays(uint32_t now)
          (uint32_t)(now - world.credit_flash_ms) < 3000u && world.credit_flash_ms
              ? C_YELLOW : C_DIM);
 
+#if defined(EXPANCE_PROBE) && !defined(DEBUG)   /* no console on hardware */
+    text(probe_text[0], 2, VIEW_H - 28, C_YELLOW);
+    text(probe_text[1], 2, VIEW_H - 19, C_YELLOW);
+#endif
     if (world.st.flags & STF_DESTROYED) {
         gfx_SetTextScale(2, 2);
         text_center("SHIP LOST", 70, (now & 512) ? C_RED : C_ORANGE);
@@ -926,12 +1186,36 @@ static void draw_overlays(uint32_t now)
         if (now & 512)
             text_center("Low power - [trace] to shed load", 44, C_ORANGE);
     } else if (world.st.flags & STF_DOCKED) {
-        text_center("Docked - [y=] supplies", 60, C_CYAN);
+        text_center("Docked - [y=] supplies  [window] refit", 60, C_CYAN);
+    }
+    if (world.alert_ms && (uint32_t)(now - world.alert_ms) < 4000u && (now & 256)) {
+        text_center(world.alert_text, 30, C_RED);
+        if (world.alert_text[0] == 'A')          /* "ALERT: ... turned hostile" */
+            text_center("[graph] tactical", 40, C_GREY);
     }
 }
 
-/* What the flight HUD shows, hashed: the status, hit highlights, radar
- * contacts and, only while something blinks, the blink phase. Never 0. */
+#define HUD_MIX(b) (h = ((h << 3) | (h >> 21)) ^ (b))
+
+/* What the radar shows, hashed: the contacts and the locked target. */
+static uint32_t radar_signature(void)
+{
+    unsigned h = 0x2C5Fu;
+    const uint8_t *p;
+    unsigned n;
+    HUD_MIX(world.ncontacts);
+    HUD_MIX(world.st.target_id & 0xFF);
+    HUD_MIX(world.st.target_id >> 8);
+    for (p = world.contacts, n = (unsigned)world.ncontacts * CONTACT_BYTES; n--; p++)
+        HUD_MIX(*p);
+    return (uint32_t)(h & 0xFFFFFFu) | 1u;
+}
+#undef HUD_MIX
+
+/* What the rest of the flight HUD shows, hashed: the status fields it
+ * draws (flags through the weapons: not the position, heading or target
+ * range, which change all the time), hit highlights and, only while
+ * something blinks, the blink phase. Never 0. */
 static uint32_t hud_signature(uint32_t now)
 {
     /* rotate-xor in the native 24-bit int: a 32-bit multiply per byte
@@ -942,7 +1226,9 @@ static uint32_t hud_signature(uint32_t now)
     uint8_t i, blink = 0;
 
 #define HUD_MIX(b) (h = ((h << 3) | (h >> 21)) ^ (b))
-    for (p = (const uint8_t *)&world.st, n = sizeof world.st; n--; p++)
+    for (p = (const uint8_t *)&world.st.flags,
+         n = (unsigned)(offsetof(msg_status_t, target_id) - offsetof(msg_status_t, flags));
+         n--; p++)
         HUD_MIX(*p);
     for (i = 0; i < NSECT; i++) {
         HUD_MIX(world.hit_flash[i]);
@@ -952,42 +1238,255 @@ static uint32_t hud_signature(uint32_t now)
     if (world.st.flags & (STF_BROWNOUT | STF_OVERHEAT))
         blink |= (now & 256) ? 4 : 8;               /* status_word() */
     HUD_MIX(blink);
-    HUD_MIX(world.ncontacts);
-    for (p = world.contacts, n = (unsigned)world.ncontacts * CONTACT_BYTES; n--; p++)
-        HUD_MIX(*p);
 #undef HUD_MIX
     return (uint32_t)(h & 0xFFFFFFu) | 1u;
 }
 
-void render_play(uint32_t now)
+/* The overlays over the view, after the VIEW ops: the target arrow, the
+ * cockpit struts and the text. Measuring (no drawing) builds ovl_h and the
+ * tiles they cover. */
+static void play_overlays(int arrow, uint32_t now)
 {
-    bool warping = (world.st.flags & STF_WARPING) || (world.view_flags & VIEWF_WARP);
-    PROBE_T0();
-
-    uint32_t sig = hud_signature(now);
-    bool hud_ok = sig == hud_sig[draw_buf];
-
-    gfx_SetTextScale(1, 1);
-    if (hud_ok) {
-        gfx_SetColor(C_SPACE);
-        gfx_FillRectangle_NoClip(0, 0, VIEW_W, HUD_Y);
-    } else {
-        gfx_FillScreen(C_SPACE);
-    }
-    PROBE_LAP(PR_FILL);
-    gfx_SetClipRegion(0, 0, VIEW_W, VIEW_H);
-    draw_view();
-    PROBE_LAP(PR_VIEW);
-    if (warping)
-        draw_warp_streaks(now);
+    if (arrow >= 0)
+        draw_arrow(world.view[arrow + 2], world.view[arrow + 1]);
     if (!(world.st.flags & STF_THIRD))
         draw_cockpit();
     gfx_SetClipRegion(0, 0, 320, 240);
     draw_overlays(now);
-    if (!hud_ok) {
-        draw_hud(now);
-        hud_sig[draw_buf] = sig;
+}
+
+void render_play(uint32_t now)
+{
+    static uint16_t offs[MAX_PRIMS], old_offs[MAX_PRIMS];
+    static uint8_t flag[MAX_PRIMS], box_r0[MAX_PRIMS], box_r1[MAX_PRIMS];
+    static unsigned int box_bits[MAX_PRIMS];
+    static tmask_t stale, ovl_new;
+    bool warping = (world.st.flags & STF_WARPING) || (world.view_flags & VIEWF_WARP);
+    uint8_t b = draw_buf, n, no, i, j, pass;
+    int arrow, old_arrow;
+    bool full, grew;
+    PROBE_T0();
+#ifdef EXPANCE_PROBE
+    uint32_t tk = probe_ticks(), tk1;
+#define TK(i) do { tk1 = probe_ticks(); probe_tk[i] += tk1 - tk; probe_n[i]++; tk = tk1; } while (0)
+#else
+#define TK(i) do { } while (0)
+#endif
+
+    uint32_t sig = hud_signature(now);
+    uint32_t rsig = radar_signature();
+    bool hud_ok = sig == hud_sig[b];
+    bool radar_ok = hud_ok && rsig == radar_sig[b];
+
+    gfx_SetTextScale(1, 1);
+    n = view_offsets(world.view, world.view_len, world.view_count, offs, &arrow);
+    TK(PT_SIGS);
+
+    /* overlays, measured: what they would draw and where */
+    memset(ovl_new, 0, sizeof ovl_new);
+    measuring = true;
+    mark = ovl_new;
+    ovl_h = 0x3B1Du;
+    gfx_SetClipRegion(0, 0, VIEW_W, VIEW_H);
+    play_overlays(arrow, now);
+    measuring = false;
+    mark = NULL;
+    TK(PT_MEASURE);
+
+    full = !hud_ok || warping || !vc_valid[b] || vc_gen[b] != sprites_gen;
+#ifdef EXPANCE_VERIFY_REDRAW
+    if (full) {
+        static uint16_t nfull;
+        if ((++nfull & 15) == 1)
+            dbg_printf("full redraw #%u: hud_ok=%u warp=%u valid=%u gen=%u/%u\n", nfull,
+                       hud_ok, warping, vc_valid[b], vc_gen[b], sprites_gen);
     }
+#endif
+    if (full) {
+        memset(stale, 0xFF, sizeof stale);
+        memset(flag, 1, n);
+    } else {
+        /* the tiles this buffer has wrong: changed overlays, and ops that
+         * are new, gone or changed (walked in step: an inserted or dropped
+         * op costs only its own box) */
+        memset(stale, 0, sizeof stale);
+        if ((ovl_h & 0xFFFFFFu) != ovl_hash[b]) {
+            for (i = 0; i < DT_ROWS; i++)
+                stale[i] = ovl_tiles[b][i] | ovl_new[i];
+        }
+        if (vc_len[b] == world.view_len && vc_count[b] == world.view_count &&
+            !memcmp(vc_ops[b], world.view, world.view_len))
+            no = j = n;                          /* same VIEW: nothing to diff */
+        else
+            no = view_offsets(vc_ops[b], vc_len[b], vc_count[b], old_offs, &old_arrow), j = 0;
+        i = j;
+        while (i < no && j < n) {
+            const uint8_t *o = &vc_ops[b][old_offs[i]], *w = &world.view[offs[j]];
+            if (op_same(o, w)) {
+                i++;
+                j++;
+            } else if (i + 1 < no && op_same(&vc_ops[b][old_offs[i + 1]], w)) {
+                op_tiles(stale, o);                         /* dropped */
+                i++;
+            } else if (j + 1 < n && op_same(o, &world.view[offs[j + 1]])) {
+                op_tiles(stale, w);                         /* inserted */
+                j++;
+            } else {
+                op_tiles(stale, o);
+                op_tiles(stale, w);
+                i++;
+                j++;
+            }
+        }
+        for (; i < no; i++)
+            op_tiles(stale, &vc_ops[b][old_offs[i]]);
+        for (; j < n; j++)
+            op_tiles(stale, &world.view[offs[j]]);
+
+        TK(PT_DIFF);
+        /* every op touching a stale tile is redrawn whole, so its whole box
+         * goes stale too (what it overlaps must be redrawn over it) */
+        memset(flag, 0, n);
+        grew = false;
+        for (i = 0; i < DT_ROWS; i++)
+            if (stale[i]) {
+                grew = true;
+                break;
+            }
+        for (j = 0; grew && j < n; j++) {
+            int x0, y0, x1, y1;
+            box_bits[j] = 0;
+            if (!op_rect(&world.view[offs[j]], &x0, &y0, &x1, &y1) ||
+                x1 < 0 || y1 < 0 || x0 >= VIEW_W || y0 >= VIEW_H)
+                continue;                        /* draws nothing: never drawn */
+            if (x0 < 0) x0 = 0;
+            if (y0 < 0) y0 = 0;
+            if (x1 >= VIEW_W) x1 = VIEW_W - 1;
+            if (y1 >= VIEW_H) y1 = VIEW_H - 1;
+            box_bits[j] = ((2u << (x1 >> DT_SHIFT)) - 1u) & ~((1u << (x0 >> DT_SHIFT)) - 1u);
+            box_r0[j] = (uint8_t)(y0 >> DT_SHIFT);
+            box_r1[j] = (uint8_t)(y1 >> DT_SHIFT);
+        }
+        for (pass = 0; grew && pass < 8; pass++) {
+            grew = false;
+            for (j = 0; j < n; j++) {
+                unsigned int bits = box_bits[j];
+                uint8_t r;
+                if (flag[j] || !bits)
+                    continue;
+                for (r = box_r0[j]; r <= box_r1[j]; r++)
+                    if (stale[r] & bits)
+                        break;
+                if (r > box_r1[j])
+                    continue;
+                flag[j] = 1;
+                grew = true;
+                for (r = box_r0[j]; r <= box_r1[j]; r++)
+                    stale[r] |= bits;
+            }
+        }
+        TK(PT_CLOSURE);
+        if (grew) {                              /* did not settle: redo it all */
+            memset(stale, 0xFF, sizeof stale);
+            memset(flag, 1, n);
+        }
+    }
+
+    if (!hud_ok) {
+        gfx_FillScreen(C_SPACE);
+    } else if (full) {
+        gfx_SetColor(C_SPACE);
+        gfx_FillRectangle_NoClip(0, 0, VIEW_W, HUD_Y);
+    } else {
+        for (i = 0; i < DT_ROWS; i++)
+            stale[i] &= DT_ALL;
+        clear_tiles(stale);
+    }
+    TK(PT_CLEAR);
+    PROBE_LAP(PR_FILL);
+    gfx_SetClipRegion(0, 0, VIEW_W, VIEW_H);
+    draw_view(offs, n, flag);
+    PROBE_LAP(PR_VIEW);
+    if (warping)
+        draw_warp_streaks(now);
+    TK(PT_CLEAR);
+    if (!full)
+        only = stale;                    /* unchanged overlays elsewhere: on screen */
+    play_overlays(arrow, now);
+    only = NULL;
+    TK(PT_OVL);
+
+#ifdef EXPANCE_VERIFY_REDRAW
+    /* test builds: the partial frame must equal a full redraw, tile by tile */
+    if (!full) {
+        /* one tile row per frame, rotating (VRAM reads are slow; a wrong
+         * pixel stays wrong until something redraws it) */
+        static uint16_t th[VIEW_W >> DT_SHIFT];
+        static uint32_t checked, bad;
+        uint8_t r = (uint8_t)(checked % DT_ROWS), c, y;
+        unsigned nbad = 0;
+        for (pass = 0; pass < 2; pass++) {
+            for (c = 0; c < (VIEW_W >> DT_SHIFT); c++) {
+                    unsigned sa = 0, sb = 0;          /* Fletcher-style */
+                    uint16_t h;
+                    for (y = 0; y < 16; y++) {
+                        const uint8_t *q = &gfx_vbuffer[(r << 4) + y][c << 4];
+                        const uint8_t *e = q + 16;
+                        while (q < e) {
+                            sa += *q++;
+                            sb += sa;
+                        }
+                    }
+                    h = (uint16_t)(sb ^ (sa << 8));
+                    if (!pass)
+                        th[c] = h;
+                    else if (th[c] != h) {
+                        if (!nbad)
+                            dbg_printf("REDRAW MISMATCH tile %u,%u", c, r);
+                        nbad++;
+                    }
+                }
+            if (!pass) {                         /* now the full redraw */
+                gfx_SetColor(C_SPACE);
+                gfx_FillRectangle_NoClip(0, 0, VIEW_W, HUD_Y);
+                memset(flag, 1, n);
+                gfx_SetClipRegion(0, 0, VIEW_W, VIEW_H);
+                draw_view(offs, n, flag);
+                play_overlays(arrow, now);
+            }
+        }
+        checked++;
+        if (nbad) {
+            bad++;
+            dbg_printf(" (+%u more)\n", nbad - 1);
+        }
+        if (checked == 1 || !(checked & 15))
+            dbg_printf("redraw verify: %lu partial frames, %lu mismatched\n",
+                       (unsigned long)checked, (unsigned long)bad);
+    }
+#endif
+    /* what this buffer now holds */
+    vc_valid[b] = !warping;
+    vc_gen[b] = sprites_gen;
+    vc_len[b] = world.view_len;
+    vc_count[b] = world.view_count;
+    memcpy(vc_ops[b], world.view, world.view_len);
+    ovl_hash[b] = ovl_h & 0xFFFFFFu;
+    memcpy(ovl_tiles[b], ovl_new, sizeof ovl_new);
+
+    if (!hud_ok) {
+        draw_hud(now);               /* (radar included) */
+        hud_sig[b] = sig;
+        radar_sig[b] = rsig;
+    } else if (!radar_ok) {
+        gfx_SetColor(C_PANEL);
+        gfx_FillRectangle_NoClip(RADAR_X - RADAR_R - 1, RADAR_Y - RADAR_R - 1,
+                                 2 * RADAR_R + 3, 2 * RADAR_R + 3);
+        draw_radar(RADAR_X, RADAR_Y, RADAR_R);
+        radar_sig[b] = rsig;
+    }
+    TK(PT_HUDDRAW);
+#undef TK
     PROBE_LAP(PR_HUD);
     gfx_SwapDraw();
     draw_buf ^= 1;
@@ -1431,7 +1930,34 @@ static void chart_ship(void)
     outline(n, C_CYAN);
 }
 
-static void chart_contacts(float scale)
+static uint8_t contact_color(uint8_t kind)
+{
+    return kind == CK_HOSTILE ? C_RED : kind == CK_ROCKET ? C_ORANGE
+         : kind == CK_CACHE ? C_YELLOW : kind == CK_NEUTRAL ? C_WHITE : C_GREEN;
+}
+
+static bool is_ship(uint8_t kind)
+{
+    return kind == CK_PLAYER || kind == CK_HOSTILE || kind == CK_NEUTRAL;
+}
+
+uint8_t map_ships(uint8_t *idx)
+{
+    uint8_t i, n = 0;
+    for (i = 0; i < world.ncontacts; i++)
+        if (is_ship(world.contacts[i * CONTACT_BYTES + 2]))
+            idx[n++] = i;
+    return n;
+}
+
+static uint16_t contact_id(const uint8_t *c)
+{
+    return (uint16_t)(c[0] | (c[1] << 8));
+}
+
+/* Contacts on the chart; in tactical mode ships are larger, the selected
+ * one bracketed and the locked target boxed. */
+static void chart_contacts(float scale, bool tactical, uint16_t sel)
 {
     uint8_t i;
     for (i = 0; i < world.ncontacts; i++) {
@@ -1439,16 +1965,36 @@ static void chart_contacts(float scale)
         uint8_t kind = c[2];
         float d = (float)proto_u32(c + 6) / (float)LIGHT_SPEED;
         uint8_t b = c[10];
+        uint16_t id = contact_id(c);
         int x, y;
         if (kind == CK_STATION)
             continue;  /* already on the chart as a body */
         if (!chart_xy(d * (float)icos8(b) / 127.0f, d * (float)isin8(b) / 127.0f, scale,
                       &x, &y))
             continue;
-        gfx_SetColor(kind == CK_HOSTILE ? C_RED : kind == CK_ROCKET ? C_ORANGE
-                     : kind == CK_CACHE ? C_YELLOW : C_GREEN);
-        gfx_FillRectangle(x - 1, y - 1, 3, 3);
+        gfx_SetColor(contact_color(kind));
+        if (tactical && is_ship(kind)) {
+            gfx_FillRectangle(x - 2, y - 2, 5, 5);
+            if (id && id == world.st.target_id) {
+                gfx_SetColor(C_WHITE);
+                gfx_Rectangle(x - 4, y - 4, 9, 9);
+            }
+            if (id == sel)
+                draw_bracket_plain(x, y, 8, C_YELLOW);
+        } else {
+            gfx_FillRectangle(x - 1, y - 1, 3, 3);
+        }
     }
+}
+
+uint8_t map_fit_zoom(uint32_t range_m)
+{
+    float ls = (float)range_m / (float)LIGHT_SPEED;
+    uint8_t z;
+    for (z = 0; z + 1 < MAP_ZOOMS; z++)
+        if (zoom_ls[z] >= ls * 1.1f)
+            break;
+    return z;
 }
 
 /* Sector edges (+-32768 ls) where they cross the chart: space continues. */
@@ -1513,6 +2059,68 @@ static void map_footer(void)
     }
 }
 
+static const char *contact_label(uint8_t kind)
+{
+    return kind == CK_HOSTILE ? "Enemy" : kind == CK_NEUTRAL ? "Neutral" : "Ally";
+}
+
+/* Tactical: the ships on sensors, nearest first. */
+static void render_tactical_panel(const map_view_t *mv)
+{
+    static const char *const keys[6] = {
+        "ENTER intercept", "ALPHA lock", "<-/-> celestial", "+/- zoom", "DEL no course",
+        "GRAPH back",
+    };
+    static uint8_t idx[MAX_CONTACTS];
+    char buf[24];
+    char *p;
+    uint8_t n = map_ships(idx), i, at = 0, top;
+    const uint8_t *sel = NULL;
+
+    text("Tactical", PANEL_X, 16, C_CYAN);
+    text("Range", 316 - (int)gfx_GetStringWidth("Range"), 16, C_GREY);
+    for (i = 0; i < n; i++)
+        if (contact_id(&world.contacts[idx[i] * CONTACT_BYTES]) == mv->ship)
+            at = i;
+    top = at >= LIST_ROWS ? (uint8_t)(at - LIST_ROWS + 1) : 0;
+    for (i = 0; i < LIST_ROWS && top + i < n; i++) {
+        const uint8_t *c = &world.contacts[idx[top + i] * CONTACT_BYTES];
+        bool is_sel = contact_id(c) == mv->ship;
+        bool locked = contact_id(c) == world.st.target_id;
+        int y = 28 + i * 10;
+        if (is_sel) {
+            sel = c;
+            gfx_SetColor(C_DKBLUE);
+            gfx_FillRectangle(PANEL_X - 1, y - 1, 320 - PANEL_X - 1, 10);
+        }
+        p = buf;
+        if (locked)
+            *p++ = '>';
+        strcpy(p, contact_label(c[2]));
+        text(buf, PANEL_X, y, contact_color(c[2]));
+        p = fmt_range(buf, proto_u32(c + 6));
+        *p = '\0';
+        text(buf, 316 - (int)gfx_GetStringWidth(buf), y, is_sel ? C_WHITE : C_GREY);
+    }
+    if (!n)
+        text("No ships", PANEL_X, 28, C_DIM);
+    if (sel) {
+        p = buf;
+        memcpy(p, "Hull ", 5);
+        p = fmt_uint(p + 5, sel[11], 1);
+        *p++ = '%';
+        if (contact_id(sel) == world.st.target_id) {
+            memcpy(p, " LOCKED", 7);
+            p += 7;
+        }
+        *p = '\0';
+        text(buf, PANEL_X, 122, C_YELLOW);
+    }
+    text("Sensors: ships", PANEL_X, 134, C_CYAN);
+    text("ally enemy neutral", PANEL_X, 144, C_DIM);
+    key_hints(keys, 6, 156);
+}
+
 static void render_chart(const map_view_t *mv, uint32_t now)
 {
     static const char *const keys[6] = {
@@ -1547,12 +2155,17 @@ static void render_chart(const map_view_t *mv, uint32_t now)
         chart_body(&world.bodies[i], i, scale, i == mv->sel,
                    world.course_set && world.course_sx == world.sx &&
                    world.course_sy == world.sy && world.course_body == i, now);
-    chart_contacts(scale);
+    chart_contacts(scale, mv->tactical, mv->ship);
     chart_ship();
     gfx_SetClipRegion(0, 0, 320, 240);
 
-    /* body list */
     panel_frame();
+    if (mv->tactical) {
+        render_tactical_panel(mv);
+        map_footer();
+        return;
+    }
+    /* body list */
     text("Body", PANEL_X, 16, C_GREY);
     text("Lt-sec", 316 - (int)gfx_GetStringWidth("Lt-sec"), 16, C_GREY);
     top = mv->sel >= LIST_ROWS ? (uint8_t)(mv->sel - LIST_ROWS + 1) : 0;
@@ -1585,7 +2198,7 @@ static void render_chart(const map_view_t *mv, uint32_t now)
             lv = world.power.sys[i].level;
     text("Sensors", PANEL_X, 134, C_CYAN);
     bar(PANEL_X + 60, 134, 48, (uint8_t)(lv * 10u), C_CYAN);
-    text("<-/-> power", PANEL_X, 144, C_DIM);
+    text("<-/-> tactical", PANEL_X, 144, C_DIM);
     key_hints(keys, 6, 156);
     map_footer();
 }
@@ -1873,13 +2486,18 @@ void render_market(uint8_t sel, uint32_t now)
             gfx_Rectangle(1, y - 3, 318, 14);
         }
         text(it->name, 4, y, i == sel ? C_WHITE : C_GREY);
-        p = fmt_mass(buf, it->mass_kg);
-        *p = '\0';
-        text(buf, 148, y, C_GREY);
-        p = fmt_u32(buf, it->price);
-        memcpy(p, " cr", 3);
-        p[3] = '\0';
-        text(buf, 212, y, C_GREY);
+        if (it->item == MARKET_PRACTICE) {
+            text("-", 148, y, C_DIM);
+            text("free", 212, y, C_GREY);
+        } else {
+            p = fmt_mass(buf, it->mass_kg);
+            *p = '\0';
+            text(buf, 148, y, C_GREY);
+            p = fmt_u32(buf, it->price);
+            memcpy(p, " cr", 3);
+            p[3] = '\0';
+            text(buf, 212, y, C_GREY);
+        }
         p = fmt_u32(buf, it->have);
         *p = '\0';
         text(buf, 316 - (int)gfx_GetStringWidth(buf), y, it->have ? C_WHITE : C_DIM);
@@ -1891,21 +2509,35 @@ void render_market(uint8_t sel, uint32_t now)
     if (sel < mk->count) {
         const market_item_t *it = &mk->items[sel];
         y = 60 + mk->count * 14;
-        p = buf;
-        memcpy(p, "You can buy ", 12);
-        p = fmt_u32(p + 12, it->max_buy);
-        memcpy(p, " more.", 6);
-        p[6] = '\0';
-        text(buf, 4, y, it->max_buy ? C_GREY : C_DIM);
-        p = buf;
-        memcpy(p, "The station pays ", 17);
-        p = fmt_u32(p + 17, it->sell);
-        memcpy(p, " cr each.", 9);
-        p[9] = '\0';
-        text(buf, 4, y + 10, C_DIM);
+        if (it->item == MARKET_PRACTICE) {   /* a sparring drone, not goods */
+            text(it->have ? "Booked: launches 3 km out. LEFT: cancel"
+                          : "A drone to spar with. RIGHT books it.", 4, y, C_GREY);
+            text("Practice damage is repaired afterwards.", 4, y + 10, C_DIM);
+        } else if (it->item & MARKET_MODULE) {      /* fitted to the ship on the spot */
+            text(it->max_buy ? "Fitted into a free slot now."
+                             : "Needs a free slot and the credits.", 4, y,
+                 it->max_buy ? C_GREY : C_DIM);
+        } else {
+            p = buf;
+            memcpy(p, "You can buy ", 12);
+            p = fmt_u32(p + 12, it->max_buy);
+            memcpy(p, " more.", 6);
+            p[6] = '\0';
+            text(buf, 4, y, it->max_buy ? C_GREY : C_DIM);
+        }
+        if (it->item != MARKET_PRACTICE) {
+            p = buf;
+            memcpy(p, "The station pays ", 17);
+            p = fmt_u32(p + 17, it->sell);
+            memcpy(p, " cr each.", 9);
+            p[9] = '\0';
+            text(buf, 4, y + 10, C_DIM);
+        }
     }
     if (mk->text[0])
-        text_center(mk->text, 180, mk->text[0] == 'B' || mk->text[0] == 'S'
+        text_center(mk->text, 180, mk->text[0] == 'B' || mk->text[0] == 'S' ||
+                                   mk->text[0] == 'F' || mk->text[0] == 'R' ||
+                                   mk->text[0] == 'P'
                                        ? C_GREEN : C_ORANGE);
     text("RIGHT buy 1    LEFT sell 1", 4, 204, C_DIM);
     text("ENTER buy max  DEL sell all", 4, 214, C_DIM);

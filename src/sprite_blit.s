@@ -94,7 +94,40 @@ _sprite_blit:
 	inc	iy
 	lea	hl, iy + 0
 	ldir
-	push	hl
+	push	hl				; first row
+	; pair pages: H[b] = colour of b's high nibble, L[b] (= H + 256) of its
+	; low nibble, so a packed byte becomes two palette indices with "ld l, a"
+	; and "inc h" (no shifts or masks). 256-aligned, and H's middle byte is
+	; not 0xFF, so "inc h" never carries.
+	ld	hl, v_pairbuf + 255
+	ld	l, 0
+	ld	a, h
+	inc	a
+	jr	nz, .Lpp_ok
+	ld	de, 256			; h = 0xFF: use the next page
+	add	hl, de
+.Lpp_ok:
+	ld	(v_pairp), hl
+	ex	de, hl			; de = H page
+	ld	iy, (v_lutp)
+	ld	c, 16
+.Lph:
+	ld	a, (iy + 0)
+	inc	iy
+	ld	b, 16
+.Lph1:
+	ld	(de), a
+	inc	de
+	djnz	.Lph1
+	dec	c
+	jr	nz, .Lph
+	ld	a, 16				; de = L page: 16 copies of the table
+.Lpl:
+	ld	hl, (v_lutp)
+	ld	bc, 16
+	ldir
+	dec	a
+	jr	nz, .Lpl
 	pop	iy				; iy = first row
 	ld	a, (ix + 12)
 	ld	(v_h), a
@@ -276,6 +309,36 @@ draw_row:
 	bit	7, a
 	jp	nz, .Lfill
 	ld	(v_n), a
+	; a run wholly inside 0..319 is decoded straight onto the row
+	call	mul_s			; hl = its length on screen
+	ld	(v_span), hl
+	ex	de, hl
+	ld	a, (v_cx + 2)
+	bit	7, a
+	jr	nz, .Llit_clip		; starts left of the view
+	ld	hl, (v_cx)
+	add	hl, de
+	ld	bc, VIEW_STRIDE + 1
+	or	a, a
+	sbc	hl, bc
+	jr	nc, .Llit_clip		; ends right of it
+	ld	hl, (v_row)
+	ld	bc, (v_cx)
+	add	hl, bc
+	ex	de, hl			; de = destination, hl = length
+	push	hl
+	pop	bc
+	ld	a, (v_shift)
+	or	a, a
+	call	nz, rec_span		; (keeps bc, de, hl)
+	call	lit_direct		; iy -> past the run
+	ld	hl, (v_cx)
+	ld	de, (v_span)
+	add	hl, de
+	ld	(v_cx), hl
+	jp	.Lnextseg
+.Llit_clip:
+	ld	a, (v_n)
 	inc	a
 	srl	a
 	ld	b, a			; packed bytes
@@ -382,6 +445,197 @@ draw_row:
 	ld	hl, v_nseg
 	dec	(hl)
 	jp	nz, .Lseg
+	ret
+
+; ---- v_n pixels packed at iy -> de, each s times (no clipping) -------------
+; iy -> past the packed bytes; de -> past the pixels; clobbers a, bc, hl
+lit_direct:
+	ld	a, (v_n)
+	ld	c, a
+	srl	a
+	ld	b, a			; pairs
+	ld	hl, (v_pairp)
+	ld	a, (v_shift)
+	or	a, a
+	jr	z, .Ld1
+	dec	a
+	jr	z, .Ld2
+	dec	a
+	jp	z, .Ld4
+	jp	.Ld8
+.Ld1:
+	ld	a, b
+	or	a, a
+	jr	z, .Ld1_odd
+.Ld1_loop:
+	ld	a, (iy + 0)
+	inc	iy
+	ld	l, a
+	ld	a, (hl)
+	ld	(de), a
+	inc	de
+	inc	h
+	ld	a, (hl)
+	dec	h
+	ld	(de), a
+	inc	de
+	djnz	.Ld1_loop
+.Ld1_odd:
+	bit	0, c
+	ret	z
+	ld	a, (iy + 0)
+	inc	iy
+	ld	l, a
+	ld	a, (hl)
+	ld	(de), a
+	inc	de
+	ret
+.Ld2:
+	ld	a, b
+	or	a, a
+	jr	z, .Ld2_odd
+.Ld2_loop:
+	ld	a, (iy + 0)
+	inc	iy
+	ld	l, a
+	ld	a, (hl)
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	inc	h
+	ld	a, (hl)
+	dec	h
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	djnz	.Ld2_loop
+.Ld2_odd:
+	bit	0, c
+	ret	z
+	ld	a, (iy + 0)
+	inc	iy
+	ld	l, a
+	ld	a, (hl)
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ret
+.Ld4:
+	ld	a, b
+	or	a, a
+	jr	z, .Ld4_odd
+.Ld4_loop:
+	ld	a, (iy + 0)
+	inc	iy
+	ld	l, a
+	ld	a, (hl)
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	inc	h
+	ld	a, (hl)
+	dec	h
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	djnz	.Ld4_loop
+.Ld4_odd:
+	bit	0, c
+	ret	z
+	ld	a, (iy + 0)
+	inc	iy
+	ld	l, a
+	ld	a, (hl)
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ret
+.Ld8:
+	ld	a, b
+	or	a, a
+	jr	z, .Ld8_odd
+.Ld8_loop:
+	ld	a, (iy + 0)
+	inc	iy
+	ld	l, a
+	ld	a, (hl)
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	inc	h
+	ld	a, (hl)
+	dec	h
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	djnz	.Ld8_loop
+.Ld8_odd:
+	bit	0, c
+	ret	z
+	ld	a, (iy + 0)
+	inc	iy
+	ld	l, a
+	ld	a, (hl)
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
+	ld	(de), a
+	inc	de
 	ret
 
 ; ---- expand b (>= 1) packed bytes at iy into palette indices at de ---------
@@ -554,6 +808,8 @@ v_spans:	.space	SPAN_MAX * 6	; per span: u24 destination, u24 count
 v_tmp:	.space	128			; one literal run, expanded (n <= 127, rounded up)
 v_wide:	.space	WIDE		; a chunk of it widened (scale 2/4/8)
 v_lutbuf:	.space	256 + 16		; holds a 256-aligned 16-byte page
+v_pairbuf:	.space	256 + 256 + 512	; holds the two 256-aligned pair pages
+v_pairp:	.space	3
 v_h:	.space	1
 v_rep:	.space	1
 v_s:	.space	1

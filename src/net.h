@@ -35,12 +35,18 @@ bool net_stack_running(void);
 bool net_open(const char *host, uint16_t port);
 /* Service lwIP, pull received bytes into the ring, flush queued TX. */
 uint16_t net_pump(void);   /* bytes taken into the RX ring */
+/* True if the last net_pump stopped because the RX ring was full (lwIP
+ * may still hold data: worth pumping again once frames are consumed). */
+bool net_rx_backlog(void);
 /* Pop the next complete frame. *payload points at the bytes after the
  * type and stays valid until the next net_next_frame/net_pump call. */
 net_frame_result_t net_next_frame(uint8_t *type, const uint8_t **payload,
                                   uint16_t *len);
 /* Queue a complete encoded frame for sending. */
 bool net_send(const uint8_t *frame, uint8_t len);
+/* Send what net_send queued, in one TCP write: lwIP and the USB link pay per
+ * packet, so the main loop flushes once per pass rather than per frame. */
+void net_flush(void);
 /* Send one large frame (header + body, e.g. an ASSET upload) right away,
  * after anything already queued. Blocks (servicing lwIP) while the TCP send
  * buffer is full, up to a few seconds. */

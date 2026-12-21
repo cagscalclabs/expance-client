@@ -53,7 +53,14 @@ typedef struct {
     uint8_t zoom;     /* chart scale index, 0 = closest */
     uint8_t sel;      /* selected body (chart) */
     uint8_t gx, gy;   /* galaxy cursor */
+    bool    tactical; /* chart sensors: ships (tactical) instead of bodies */
+    uint16_t ship;    /* selected ship (tactical), a CONTACTS id; 0 = none */
 } map_view_t;
+/* Ships in CONTACTS (allies, enemies, neutrals), nearest first: their
+ * indices into world.contacts. Returns the count. */
+uint8_t map_ships(uint8_t *idx);
+/* The closest chart zoom that shows a point range_m away. */
+uint8_t map_fit_zoom(uint32_t range_m);
 void render_map(const map_view_t *mv, uint32_t now);
 
 /* [trace] screen: generator, capacitor and per-system power levels. */

@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        4
+#define PROTO_MINOR        5
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -59,6 +59,8 @@
 #define MSG_POWER_SET      0x15
 #define MSG_COURSE         0x16
 #define MSG_TRADE          0x17
+#define MSG_TARGET         0x18
+#define TARGET_INTERCEPT   0x01   /* TARGET flags: also set an intercept course */
 #define MSG_DESIGN         0x20
 #define MSG_ASSET          0x21
 #define MSG_ASSET_MANIFEST 0x22
@@ -174,6 +176,7 @@
 #define EV_WARP_DROPPED    8
 #define EV_COURSE_DONE     9
 #define EV_CREDITS         10
+#define EV_HIT_DEALT       11  /* to the shooter: its shot hit a */
 
 /* EVENT 8 reasons */
 #define WD_PILOT           0
@@ -217,6 +220,7 @@
 #define CHAN_SYSTEM        0
 #define CHAN_MISSION       1
 #define CHAN_HAIL          2
+#define CHAN_ALERT         3   /* a contact turned hostile */
 
 /* Assets (PROTOCOL.md "Assets") */
 #define ASSET_MAX_TAG      31
@@ -242,7 +246,7 @@
 #define PROTO_TEXT_MAX     96
 
 /* catalog limits kept by the client */
-#define MAX_PARTS          20
+#define MAX_PARTS          24
 #define MAX_FRAMES         6
 #define MAX_TEMPLATES      6
 #define PART_NAME_MAX      16
@@ -347,8 +351,11 @@ typedef struct {
 } msg_longscan_t;
 
 typedef struct {
-    uint16_t       tick;
+    uint16_t       tick;      /* view number, echoed in VIEW_ACK */
     uint8_t        flags;
+    uint8_t        turn;      /* deg/s the pilot's steering turns at; 0 = no prediction */
+    uint8_t        own_at;    /* prims own_at .. own_at+own_n-1: the own ship */
+    uint8_t        own_n;
     uint8_t        count;
     const uint8_t *prims;     /* validated primitive bytes */
     uint16_t       len;       /* their total length */
@@ -410,6 +417,8 @@ typedef struct {
     char     name[PART_NAME_MAX + 1];
     uint16_t mass_kg, price, sell, have, max_buy;
 } market_item_t;
+#define MARKET_MODULE 0x80   /* item id 0x80 | part: a module fitted on the spot */
+#define MARKET_PRACTICE 0xF0 /* book (buy) / cancel (sell) a practice drone: free */
 
 typedef struct {
     uint8_t       station;        /* STATION_NONE = not docked */
@@ -532,6 +541,8 @@ uint8_t proto_enc_power_set(uint8_t *out, uint8_t system, uint8_t level);
 uint8_t proto_enc_course(uint8_t *out, uint8_t sx, uint8_t sy, uint8_t body);
 /* TRADE: count > 0 buys, < 0 sells, 0 asks for the MARKET */
 uint8_t proto_enc_trade(uint8_t *out, uint8_t item, int16_t count);
+/* TARGET: lock contact `id` (0 clears); flags TARGET_INTERCEPT. */
+uint8_t proto_enc_target(uint8_t *out, uint16_t id, uint8_t flags);
 uint8_t proto_enc_design(uint8_t *out, uint8_t mode, const design_t *d);
 /* entries: n x {u8 tag, u8 format}, n <= ASSET_MAX_TAG + 1 */
 uint8_t proto_enc_manifest(uint8_t *out, const uint8_t *entries, uint8_t n);

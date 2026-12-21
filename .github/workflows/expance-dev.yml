@@ -1,0 +1,118 @@
+name: expance-dev
+
+# Builds the client with ez80-gcc (the gcc-ez80 nightly over CEdev, as
+# lwip-ce's GCC workflow does; .github/scripts/build-dev.sh) and publishes
+# bin/EXPANCE.8xp as the `expance-dev` prerelease.
+#
+# Only for changes that can change the program: a push that touches none of
+# the paths below (README, PROTOCOL.md, the host tests, ...) does not start
+# this workflow at all. A build whose 8xp is byte-identical to the one
+# already published leaves the tag and release alone. The build is
+# reproducible (fixed 8xp comment), so identical means nothing changed.
+#
+# Publishing only ever touches the `expance-dev` tag and release, never
+# GitHub's "Latest release".
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - src/**
+      - makefile
+      - icon.png
+      - .github/ci-versions.env
+      - .github/scripts/build-dev.sh
+      - .github/workflows/expance-dev.yml
+  # By hand: e.g. to pick up a new gcc-ez80 nightly (still published only
+  # if the binary changes).
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time, in order, so the tag never moves back to an older commit.
+concurrency:
+  group: expance-dev
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build with ez80-gcc and publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends make tar curl unzip git build-essential patch
+
+      - name: Build and test
+        run: .github/scripts/build-dev.sh "$RUNNER_TEMP/build"
+
+      - name: Compare with the published build
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          new=$(sha256sum bin/EXPANCE.8xp | awk '{print $1}')
+          echo "sha=$new" >> "$GITHUB_OUTPUT"
+          old=""
+          if gh release download expance-dev --repo "$GITHUB_REPOSITORY" \
+                --pattern EXPANCE.8xp --dir "$RUNNER_TEMP/published" 2>/dev/null; then
+            old=$(sha256sum "$RUNNER_TEMP/published/EXPANCE.8xp" | awk '{print $1}')
+          fi
+          if [ "$new" = "$old" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "**Binary unchanged** (SHA-256 \`$new\`): expance-dev not updated." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish expance-dev
+        if: steps.compare.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA256: ${{ steps.compare.outputs.sha }}
+        run: |
+          set -euo pipefail
+          size=$(wc -c < bin/EXPANCE.8xp)
+          short=${GITHUB_SHA::7}
+          subject=$(git log -1 --format=%s "$GITHUB_SHA")
+          notes="$RUNNER_TEMP/notes.md"
+          {
+            echo "ExpanCE client development build, built from commit [\`$short\`]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA): $subject"
+            echo
+            echo "**Experimental**, for testing. A release build: no server address is built in, so type in the server's host and port."
+            echo
+            echo "- Commit: \`$GITHUB_SHA\`"
+            cat "$RUNNER_TEMP/build/build-info.md"
+            echo "- \`EXPANCE.8xp\`: $size bytes, SHA-256 \`$SHA256\`"
+            echo "- Needs lwIP-CE (\`lwip.8xv\`) on the calculator"
+            echo "- [Workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+          } > "$notes"
+
+          git tag --force expance-dev "$GITHUB_SHA"
+          git push --force origin refs/tags/expance-dev
+
+          if gh release view expance-dev --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit expance-dev --repo "$GITHUB_REPOSITORY" \
+              --title "expance-dev ($short)" --notes-file "$notes" \
+              --prerelease --latest=false
+          else
+            gh release create expance-dev --repo "$GITHUB_REPOSITORY" \
+              --verify-tag --title "expance-dev ($short)" --notes-file "$notes" \
+              --prerelease --latest=false
+          fi
+          gh release upload expance-dev bin/EXPANCE.8xp --repo "$GITHUB_REPOSITORY" --clobber
+
+          {
+            echo "## Published \`expance-dev\`"
+            echo
+            echo "\`$GITHUB_SHA\`, $size bytes, SHA-256 \`$SHA256\`"
+          } >> "$GITHUB_STEP_SUMMARY"

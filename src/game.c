@@ -193,51 +193,59 @@ static void apply_sector(const msg_sector_t *s)
     c->stars = s->stars;
 }
 
-static void apply_hit(const msg_event_t *ev, uint32_t now)
+/* A hit on this ship (EV_HIT, taken) or by it (EV_HIT_DEALT, dealt).
+ * Sustained fire would flood the log: hits in the same direction that
+ * arrive within 3 s fold into one line with a count. */
+static void apply_hit(const msg_event_t *ev, bool dealt, uint32_t now)
 {
-    /* Sustained fire would flood the log: fold hits that arrive within 3 s
-     * into one line with a count. */
-    static uint8_t hit_count, hit_msg;
+    static uint8_t hit_count[2], hit_msg[2];
     char buf[LOG_LINE_LEN + 1];
     char *p;
     uint8_t sec = (uint8_t)(ev->b & 0xFF), dk = (uint8_t)(ev->b >> 8);
+    uint8_t d = dealt ? 1 : 0;
+    uint8_t chan = dealt ? LOG_DMG_OUT : LOG_DMG_IN;
     bool merge;
+    const char *what;
+    size_t n, m;
 
     if (sec >= NSECT)
         return;
-    if (!(dk & DK_SHIELDED) || (dk & (DK_THERMAL | DK_KINETIC | DK_EXPLOSIVE)))
+    if (!dealt && (!(dk & DK_SHIELDED) || (dk & (DK_THERMAL | DK_KINETIC | DK_EXPLOSIVE))))
         world.hit_flash[sec] = HIT_FLASH;
-    merge = hit_count && world.log[0].msg == hit_msg && world.log_msg == hit_msg &&
+    merge = hit_count[d] && world.log[0].msg == hit_msg[d] && world.log_msg == hit_msg[d] &&
             (uint32_t)(now - world.log_ms) < 3000u;
     if (!merge)
-        hit_count = 0;
-    if (hit_count < 99)
-        hit_count++;
-    /* "Laser hit, fore", "Rocket hit, port", "Shield hit, top" */
+        hit_count[d] = 0;
+    if (hit_count[d] < 99)
+        hit_count[d]++;
+    /* taken: "Laser hit, fore", "Shield hit, top"
+     * dealt: "You hit: laser, port", "You hit: shields, aft" */
+    if (dealt)
+        what = (dk & DK_SHIELDED) ? "You hit: shields, " : (dk & DK_EXPLOSIVE) ? "You hit: rocket, "
+             : (dk & DK_THERMAL) ? "You hit: laser, " : "You hit: ";
+    else
+        what = (dk & DK_SHIELDED) ? "Shield hit, " : (dk & DK_EXPLOSIVE) ? "Rocket hit, "
+             : (dk & DK_THERMAL) ? "Laser hit, " : "Hit, ";
     p = buf;
-    {
-        const char *what = (dk & DK_SHIELDED) ? "Shield hit, "
-                         : (dk & DK_EXPLOSIVE) ? "Rocket hit, "
-                         : (dk & DK_THERMAL) ? "Laser hit, " : "Hit, ";
-        size_t n = strlen(what), m = strlen(section_names[sec]);
-        memcpy(p, what, n);
-        p += n;
-        memcpy(p, section_names[sec], m);
-        *p = (char)(*p | 0x20); /* lower-case the section */
-        p += m;
-    }
-    if (hit_count > 1) {
+    n = strlen(what);
+    m = strlen(section_names[sec]);
+    memcpy(p, what, n);
+    p += n;
+    memcpy(p, section_names[sec], m);
+    *p = (char)(*p | 0x20); /* lower-case the section */
+    p += m;
+    if (hit_count[d] > 1) {
         memcpy(p, " x", 2);
-        p = fmt_uint(p + 2, hit_count, 1);
+        p = fmt_uint(p + 2, hit_count[d], 1);
     }
     *p = '\0';
     if (merge) {
         strcpy(world.log[0].text, buf);
-        world.log[0].channel = CHAN_SYSTEM;
+        world.log[0].channel = chan;
         world.log_ms = now;
     } else {
-        game_log(CHAN_SYSTEM, buf);
-        hit_msg = world.log_msg;
+        game_log(chan, buf);
+        hit_msg[d] = world.log_msg;
     }
 }
 
@@ -250,11 +258,15 @@ static void apply_event(const msg_event_t *ev, uint32_t now)
     switch (ev->kind) {
     case EV_HIT:
         if (ev->a == self)
-            apply_hit(ev, now);
+            apply_hit(ev, false, now);
+        break;
+    case EV_HIT_DEALT:
+        if (ev->a != self)
+            apply_hit(ev, true, now);
         break;
     case EV_DESTROYED:
         if (ev->a == self)
-            game_log(CHAN_SYSTEM, "Ship destroyed!");
+            game_log(LOG_DMG_IN, "Ship destroyed!");
         else if (ev->b == self)
             game_log(CHAN_MISSION, "Target destroyed");
         break;
@@ -317,6 +329,108 @@ static void apply_longscan(const msg_longscan_t *ls)
     }
 }
 
+/* ---- turn prediction -------------------------------------------------
+ * The steering's turn, integrated pass by pass as screen pan (1/16 px; a
+ * far point moves FOCAL px per radian, FOCAL ~277 as on the server), is
+ * kept for the last ~second. A VIEW reflects the inputs the server had
+ * about one round trip before it arrived, so the stored VIEW is panned by
+ * what was turned since then. */
+#define PRED_HIST   32
+#define PRED_MAX_PX 80                  /* never pan further than this */
+static struct {
+    uint32_t t;
+    int32_t  ax, ay;
+} pred_hist[PRED_HIST];
+static uint8_t  pred_head, pred_fill;
+static int32_t  pred_ax, pred_ay;       /* integrated pan, 1/16 px */
+static uint32_t pred_last;
+static int      pred_dx, pred_dy;       /* px panned into world.view now */
+
+static void pan16(uint8_t *p, int d)
+{
+    int32_t v = (int16_t)(p[0] | (p[1] << 8)) + (int32_t)d;
+    if (v > 32767) v = 32767;
+    if (v < -32768) v = -32768;
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)((uint32_t)v >> 8);
+}
+
+/* Move every world-fixed primitive of the stored VIEW by (dx, dy). */
+static void pan_view(int dx, int dy)
+{
+    uint16_t pos = 0;
+    uint8_t i, sz;
+    for (i = 0; i < world.view_count && pos < world.view_len; i++, pos += 1u + sz) {
+        uint8_t *p = &world.view[pos];
+        sz = proto_op_size(p[0]);
+        if (!sz)
+            break;
+        if (p[0] == OP_CROSS || p[0] == OP_ARROW ||
+            (i >= world.view_own_at && i < world.view_own_at + world.view_own_n))
+            continue;                  /* camera-fixed: aim point, edge arrow, own ship */
+        pan16(p + 2, dx);
+        pan16(p + 4, dy);
+        if (p[0] == OP_LINE) {
+            pan16(p + 6, dx);
+            pan16(p + 8, dy);
+        }
+    }
+}
+
+void game_predict(uint16_t ctl, uint32_t now)
+{
+    uint32_t dt = pred_last ? now - pred_last : 0;
+    int32_t bx = pred_ax, by = pred_ay;
+    int dx = 0, dy = 0;
+    uint8_t i;
+
+    if (dt > 100u)
+        dt = 100u;
+    pred_last = now;
+    if (world.view_turn) {
+        /* deg/s x ms x (277 px/rad x pi/180 / 1000 x 16) = x 0.0773 */
+        int32_t step = (int32_t)world.view_turn * (int32_t)dt * 79 / 1024;
+        int yaw = ((ctl & CTL_YAW_RIGHT) ? 1 : 0) - ((ctl & CTL_YAW_LEFT) ? 1 : 0);
+        int pitch = ((ctl & CTL_PITCH_UP) ? 1 : 0) - ((ctl & CTL_PITCH_DOWN) ? 1 : 0);
+        pred_ax -= yaw * step;          /* nose right: the world slides left */
+        pred_ay += pitch * step;        /* nose up: the world slides down */
+    }
+    pred_hist[pred_head].t = now;
+    pred_hist[pred_head].ax = pred_ax;
+    pred_hist[pred_head].ay = pred_ay;
+    pred_head = (uint8_t)((pred_head + 1) % PRED_HIST);
+    if (pred_fill < PRED_HIST)
+        pred_fill++;
+
+    if (world.view_turn && world.have_view) {
+        /* the inputs this VIEW reflects: a round trip (less the ~45 ms
+         * the server looks ahead of its tick, on average) before it arrived */
+        int lat = (int)world.rtt_ms - 40;
+        uint32_t basis;
+        if (lat < 0) lat = 0;
+        if (lat > 500) lat = 500;
+        basis = world.view_ms - (uint32_t)lat;
+        for (i = 0; i < pred_fill; i++) {   /* newest first */
+            uint8_t k = (uint8_t)((pred_head + PRED_HIST - 1 - i) % PRED_HIST);
+            bx = pred_hist[k].ax;
+            by = pred_hist[k].ay;
+            if ((int32_t)(pred_hist[k].t - basis) <= 0)
+                break;
+        }
+        dx = (int)((pred_ax - bx) / 16);
+        dy = (int)((pred_ay - by) / 16);
+        if (dx > PRED_MAX_PX) dx = PRED_MAX_PX;
+        if (dx < -PRED_MAX_PX) dx = -PRED_MAX_PX;
+        if (dy > PRED_MAX_PX) dy = PRED_MAX_PX;
+        if (dy < -PRED_MAX_PX) dy = -PRED_MAX_PX;
+    }
+    if (dx != pred_dx || dy != pred_dy) {
+        pan_view(dx - pred_dx, dy - pred_dy);
+        pred_dx = dx;
+        pred_dy = dy;
+    }
+}
+
 static void apply_view(const msg_view_t *v, uint32_t now)
 {
     if (v->len > VIEW_BUF)
@@ -325,6 +439,10 @@ static void apply_view(const msg_view_t *v, uint32_t now)
     world.view_len = v->len;
     world.view_count = v->count;
     world.view_flags = v->flags;
+    world.view_turn = v->turn;
+    world.view_own_at = v->own_at;
+    world.view_own_n = v->own_n;
+    pred_dx = pred_dy = 0;              /* fresh bytes: nothing panned yet */
     world.view_ms = now;
     world.view_frames++;
     world.view_tick = v->tick;
@@ -408,6 +526,14 @@ void game_apply(const proto_msg_t *m, uint32_t now)
         apply_event(&m->u.event, now);
         break;
     case MSG_MESSAGE:
+        if (m->u.message.channel == CHAN_ALERT) {
+            size_t n = strlen(m->u.message.text);
+            if (n > LOG_LINE_LEN)
+                n = LOG_LINE_LEN;
+            memcpy(world.alert_text, m->u.message.text, n);
+            world.alert_text[n] = '\0';
+            world.alert_ms = now ? now : 1;
+        }
         game_log(m->u.message.channel, m->u.message.text);
         break;
     case MSG_LONGSCAN:

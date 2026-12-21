@@ -7,6 +7,10 @@
 
 #ifdef EXPANCE_PROBE
 uint32_t probe_ms[PR_N];
+uint32_t probe_tk[PT_N];
+uint16_t probe_n[PT_N];
+char probe_text[2][41];
+uint32_t probe_ticks(void) { return (uint32_t)clock(); }
 #endif
 
 uint32_t now_ms(void)

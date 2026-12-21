@@ -252,8 +252,12 @@ static proto_result_t dec_view(reader_t *r, msg_view_t *m)
 
     m->tick = rd_u16(r);
     m->flags = rd_u8(r);
+    m->turn = rd_u8(r);
+    m->own_at = rd_u8(r);
+    m->own_n = rd_u8(r);
     m->count = rd_u8(r);
-    if (r->bad || m->count > MAX_PRIMS)
+    if (r->bad || m->count > MAX_PRIMS ||
+        (m->own_n && (unsigned)m->own_at + m->own_n > m->count))
         return PROTO_MALFORMED;
     start = r->p;
     for (i = 0; i < m->count; i++) {
@@ -388,8 +392,8 @@ static proto_result_t dec_market(reader_t *r, msg_market_t *m)
         it->max_buy = rd_u16(r);
         if (r->bad)
             return PROTO_MALFORMED;
-        if (it != &tmp && it->mass_kg && it->price)
-            m->count++;           /* a massless or free item is not trusted */
+        if (it != &tmp && ((it->mass_kg && it->price) || it->item == MARKET_PRACTICE))
+            m->count++;           /* a massless or free item is not trusted (bar practice) */
     }
     rd_str(r, m->text, MARKET_TEXT_MAX);
     return r->bad ? PROTO_MALFORMED : PROTO_OK;
@@ -773,6 +777,15 @@ uint8_t proto_enc_trade(uint8_t *out, uint8_t item, int16_t count)
     p[0] = item;
     p[1] = (uint8_t)((uint16_t)count & 0xFF);
     p[2] = (uint8_t)((uint16_t)count >> 8);
+    return 6;
+}
+
+uint8_t proto_enc_target(uint8_t *out, uint16_t id, uint8_t flags)
+{
+    uint8_t *p = frame_begin(out, MSG_TARGET, 3);
+    p[0] = (uint8_t)(id & 0xFF);
+    p[1] = (uint8_t)(id >> 8);
+    p[2] = flags;
     return 6;
 }
 

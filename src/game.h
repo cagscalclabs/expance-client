@@ -24,6 +24,10 @@
 #define SCAN_KNOWN     0x01 /* LONGSCAN data received */
 #define SCAN_VISITED   0x02 /* the ship has been there */
 
+/* log line channels beyond the server's CHAN_* (client-side colouring) */
+#define LOG_DMG_IN     0x80 /* damage taken (red) */
+#define LOG_DMG_OUT    0x81 /* damage dealt (light blue) */
+
 typedef struct {
     char    text[LOG_LINE_LEN + 1];
     uint8_t channel;
@@ -76,6 +80,9 @@ typedef struct {
 
     /* latest VIEW (validated primitive bytes) */
     uint8_t  view_flags;
+    uint8_t  view_turn;           /* deg/s the pilot's steering turns at; 0 = no prediction */
+    uint8_t  view_own_at;         /* its own-ship primitives (stay put when panned) */
+    uint8_t  view_own_n;
     uint8_t  view_count;
     uint16_t view_len;
     uint32_t view_ms;
@@ -98,6 +105,8 @@ typedef struct {
     uint8_t  log_msg;
 
     uint32_t credit_flash_ms;     /* last credits gain (HUD highlight) */
+    uint32_t alert_ms;            /* last ALERT (HUD flash) */
+    char     alert_text[LOG_LINE_LEN + 1];   /* its text, cut to one line */
     uint16_t rtt_ms;
 } world_t;
 
@@ -117,6 +126,11 @@ const scan_cell_t *game_scan(uint8_t sx, uint8_t sy);
 char *game_body_name(char *dst, uint8_t i, bool short_name);
 /* Per-frame timers (hit flashes). */
 void game_age_effects(void);
+/* Turn prediction: until the next VIEW shows it, pan the stored VIEW by
+ * how far the pilot's steering (ctl, CTL_ bits) has turned the ship since
+ * the inputs that VIEW reflects. Call once per flight pass, before
+ * drawing. */
+void game_predict(uint16_t ctl, uint32_t now);
 /* Remember a course this client asked for (shown on the map). */
 void game_set_course(uint8_t sx, uint8_t sy, uint8_t body);
 

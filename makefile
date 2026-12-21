@@ -28,6 +28,10 @@ TEST_FLAGS = -DEXPANCE_TEST_BUILD \
     -DEXPANCE_TEST_PORT=$(EXPANCE_TEST_PORT)
 endif
 
+# C compiler: clang (CEdev's ez80-clang) or gcc (gcc-ez80, see README):
+#   make COMPILER=gcc
+COMPILER ?= clang
+
 CFLAGS = -Wall -Wextra -Oz $(TEST_FLAGS)
 LTOFLAGS = -Wall -Wextra -Oz
 EXTRA_LDFLAGS += --no-warn-execstack

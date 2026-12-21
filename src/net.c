@@ -1,5 +1,6 @@
 #include "net.h"
 #include "proto.h"
+#include "util.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -25,6 +26,7 @@ static uint16_t rx_head; /* write index */
 static uint16_t rx_tail; /* read index */
 static uint8_t frame_buf[PROTO_MAX_LEN];
 
+static bool rx_full;     /* the last pump stopped because the ring was full */
 static uint8_t tx_queue[TX_QUEUE_SIZE];
 static uint8_t tx_len;
 
@@ -186,12 +188,21 @@ uint16_t net_pump(void)
 {
     uint16_t total = 0;
 
+#ifdef EXPANCE_PROBE
+    uint32_t t0 = probe_ticks(), t1, ts = t0;
+#define PT_LAP(i) do { t1 = probe_ticks(); probe_tk[i] += t1 - ts; probe_n[i]++; ts = t1; } while (0)
+#else
+#define PT_LAP(i) do { } while (0)
+#endif
     if (!stack_running)
         return 0;
     lwip_service_events();
+    PT_LAP(PT_SVC);
     if (!sock)
         return 0;
     update_state();
+    PT_LAP(PT_STATE);
+    rx_full = false;
 
     /* Pull everything the ring can take. Data queued before a peer close
      * (e.g. REJECT) is still readable after the status turns CLOSED. */
@@ -200,8 +211,10 @@ uint16_t net_pump(void)
         uint16_t contiguous = (uint16_t)(RX_RING_SIZE - rx_head);
         size_t got;
 
-        if (!free_bytes)
+        if (!free_bytes) {
+            rx_full = true;
             break;
+        }
         if (contiguous > free_bytes)
             contiguous = free_bytes;
         got = lwip_socket_read(sock, rx_ring + rx_head, contiguous);
@@ -213,7 +226,14 @@ uint16_t net_pump(void)
         probe_rx += got;
 #endif
     }
+    PT_LAP(PT_READ);
     flush_tx();
+    PT_LAP(PT_TX);
+#ifdef EXPANCE_PROBE
+    probe_tk[total ? PT_BUSY : PT_IDLE] += ts - t0;
+    probe_n[total ? PT_BUSY : PT_IDLE]++;
+#endif
+#undef PT_LAP
     return total;
 }
 
@@ -248,10 +268,17 @@ net_frame_result_t net_next_frame(uint8_t *type, const uint8_t **payload,
     return NET_FRAME_READY;
 }
 
+bool net_rx_backlog(void)
+{
+    return rx_full;
+}
+
 bool net_send(const uint8_t *frame, uint8_t len)
 {
     if (!sock || state != NET_CONNECTED || !len)
         return false;
+    if ((unsigned)tx_len + len > TX_QUEUE_SIZE)
+        flush_tx();
     if ((unsigned)tx_len + len > TX_QUEUE_SIZE) {
         /* Backed up: drop this frame (INPUT is resent on change and on the
          * 2 s keepalive, so the server converges). */
@@ -259,8 +286,12 @@ bool net_send(const uint8_t *frame, uint8_t len)
     }
     memcpy(tx_queue + tx_len, frame, len);
     tx_len = (uint8_t)(tx_len + len);
+    return true;              /* sent by net_flush (or the next net_pump) */
+}
+
+void net_flush(void)
+{
     flush_tx();
-    return true;
 }
 
 /* Write a whole buffer, servicing lwIP while it reports ERR_MEM (send

@@ -8,8 +8,18 @@
 uint32_t now_ms(void);
 #ifdef EXPANCE_PROBE
 /* diagnostics: ms per phase, summed between probe reports (main.c) */
-enum { PR_NET, PR_VIEW, PR_HUD, PR_SWAP, PR_PUMP, PR_SPR, PR_FILL, PR_N };
+enum { PR_NET, PR_VIEW, PR_HUD, PR_SWAP, PR_PUMP, PR_SPR, PR_FILL, PR_OPEN, PR_PX, PR_N };
 extern uint32_t probe_ms[PR_N];
+/* finer probes in raw 32768 Hz clock ticks, with call counts */
+enum { PT_SVC, PT_STATE, PT_READ, PT_TX, PT_IDLE, PT_BUSY, PT_REFILL,
+       PT_VIEW, PT_STATUS, PT_CONTACTS, PT_SPRITE, PT_POWER, PT_OTHER,
+       PT_SIGS, PT_MEASURE, PT_DIFF, PT_CLOSURE, PT_CLEAR, PT_OVL, PT_HUDDRAW, PT_N };
+extern uint32_t probe_tk[PT_N];
+extern uint16_t probe_n[PT_N];
+uint32_t probe_ticks(void);
+/* the last report, two lines drawn over the flight view (real hardware has
+ * no debug console) */
+extern char probe_text[2][41];
 #define PROBE_T0() uint32_t probe_t0 = now_ms()
 #define PROBE_LAP(i) do { uint32_t t_ = now_ms(); probe_ms[i] += t_ - probe_t0; probe_t0 = t_; } while (0)
 #else
