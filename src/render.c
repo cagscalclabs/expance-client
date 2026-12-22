@@ -2618,6 +2618,95 @@ void render_market(uint8_t sel, uint32_t now)
     frame_end();
 }
 
+/* Systems [alpha]: what is in the cargo hold, docked or in space (MARKET's
+ * goods rows with something held; modules and services are not cargo). */
+static bool hold_row(const market_item_t *it)
+{
+    return it->have && !(it->item & MARKET_MODULE);
+}
+
+uint8_t hold_count(void)
+{
+    uint8_t i, n = 0;
+    if (world.have_market)
+        for (i = 0; i < world.market.count; i++)
+            n += hold_row(&world.market.items[i]);
+    return n;
+}
+
+void render_hold(uint8_t sel, uint32_t now)
+{
+    const msg_market_t *mk = &world.market;
+    char buf[44];
+    char *p;
+    uint8_t i, n = 0, first;
+    int y;
+
+    frame_begin();
+    text("CARGO HOLD", 4, 3, C_CYAN);
+    gfx_SetColor(C_DKCYAN);
+    gfx_HorizLine(0, 13, 320);
+    if (!world.have_market) {
+        text_center("Checking the hold...", 100, C_GREY);
+        frame_end();
+        return;
+    }
+    if (!mk->hold_kg) {
+        text("No cargo hold: fit one in the shipyard", 4, 20, C_ORANGE);
+    } else {
+        p = buf;
+        memcpy(p, "Hold ", 5);
+        p = fmt_mass(p + 5, mk->cargo_kg);
+        memcpy(p, " of ", 4);
+        p = fmt_mass(p + 4, mk->hold_kg);
+        *p = '\0';
+        text(buf, 4, 20, C_GREY);
+        bar(196, 20, 120, (uint8_t)(mk->cargo_kg >= mk->hold_kg ? 100u
+                                    : (mk->cargo_kg * 100u) / mk->hold_kg), C_YELLOW);
+    }
+    text("Item", 4, 34, C_DIM);
+    text("Each", 148, 34, C_DIM);
+    text("Mass", 212, 34, C_DIM);
+    text("Held", 316 - (int)gfx_GetStringWidth("Held"), 34, C_DIM);
+    first = sel >= MK_ROWS ? (uint8_t)(sel - MK_ROWS + 1) : 0;
+    for (i = 0; i < mk->count; i++) {
+        const market_item_t *it = &mk->items[i];
+        if (!hold_row(it))
+            continue;
+        if (n >= first && n < first + MK_ROWS) {
+            y = MK_Y + (n - first) * MK_H;
+            if (n == sel) {
+                gfx_SetColor(C_DKBLUE);
+                gfx_FillRectangle(1, y - 2, 318, MK_H);
+                gfx_SetColor(C_CYAN);
+                gfx_Rectangle(1, y - 2, 318, MK_H);
+            }
+            text(it->name, 4, y, n == sel ? C_WHITE : C_GREY);
+            p = fmt_mass(buf, it->mass_kg);
+            *p = '\0';
+            text(buf, 148, y, C_GREY);
+            p = fmt_mass(buf, (uint32_t)it->mass_kg * it->have);
+            *p = '\0';
+            text(buf, 212, y, C_GREY);
+            p = fmt_u32(buf, it->have);
+            *p = '\0';
+            text(buf, 316 - (int)gfx_GetStringWidth(buf), y, C_WHITE);
+        }
+        n++;
+    }
+    if (first > 0)
+        text("^", 160, MK_Y - 9, C_DIM);
+    if (first + MK_ROWS < n)
+        text("v", 160, MK_Y + MK_ROWS * MK_H - 3, C_DIM);
+    if (!n)
+        text(mk->hold_kg ? "The hold is empty." : "", 4, MK_Y, C_DIM);
+    text("Rounds in launchers are not counted here.", 4, 192, C_DIM);
+    text(world.st.flags & STF_DOCKED ? "Y= supplies   ALPHA/CLEAR back"
+                                     : "ALPHA/CLEAR back", 4, 224, C_DIM);
+    (void)now;
+    frame_end();
+}
+
 /* ---- [window] systems: alloys, health and the workshop ------------- */
 
 #define SYS_ROWS_SHOWN 10
@@ -2828,8 +2917,8 @@ void render_systems(uint8_t sel, uint8_t alloy, uint32_t now)
     }
     text("ENTER repair  2nd rebuild  DEL stop job", 4, 204, C_DIM);
     text("<> alloy   STAT part stats   + slot", 4, 214, C_DIM);
-    text(world.st.flags & STF_DOCKED ? "WINDOW refit ship   CLEAR back"
-                                     : "WINDOW/CLEAR back", 4, 224, C_DIM);
+    text(world.st.flags & STF_DOCKED ? "ALPHA hold  WINDOW refit  CLEAR back"
+                                     : "ALPHA hold   WINDOW/CLEAR back", 4, 224, C_DIM);
     frame_end();
 }
 

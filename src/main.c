@@ -76,6 +76,7 @@ typedef enum {
     ST_POWER,
     ST_MARKET,
     ST_SYSTEMS,
+    ST_HOLD,
     ST_PART,
     ST_NOTICE,
     ST_POPUP,
@@ -813,7 +814,11 @@ static void go_map(void)
     send_scan();
 }
 
-static bool fire_masked;          /* set on entering flight: see update_play */
+/* Flight controls held over from another screen (an arrow that picked a
+ * contact on the tactical map, [2nd] from a scan) must not act: each stays
+ * masked until it is released. A steering key would otherwise cancel the
+ * follow order just given. Set on entering flight: see update_play. */
+static uint16_t ctl_masked;
 
 static void update_play(uint32_t now)
 {
@@ -840,6 +845,8 @@ static void update_play(uint32_t now)
         send_action(ACT_NEXT_TARGET);
     if (input_pressed(2, kb_Alpha))
         send_action(ACT_FIRE_AT_WILL);
+    if (input_pressed(2, kb_Sto))    /* answers "Battle over: press [sto]..." */
+        send_action(ACT_FILM_BATTLE);
     if (input_pressed(1, kb_Zoom))
         send_action(ACT_CAMERA);
     if (input_pressed(6, kb_Mul))
@@ -856,14 +863,8 @@ static void update_play(uint32_t now)
         send_action(ACT_SPEED_DOWN);
     {
         uint16_t ctl = input_controls();
-        /* [2nd] still down from the screen we came from (a scan, a rebuild,
-         * a follow order) must not fire: only a fresh press does */
-        if (fire_masked) {
-            if (input_held(1, kb_2nd))
-                ctl &= (uint16_t)~CTL_FIRE;
-            else
-                fire_masked = false;
-        }
+        ctl_masked &= ctl;           /* released keys are live again */
+        ctl &= (uint16_t)~ctl_masked;
         PROBE_T0();
         if (!session_tick(now, ctl, true, true))
             return;
@@ -1061,6 +1062,7 @@ static void go_systems(void)
 }
 
 static void go_part(uint8_t section, uint8_t slot);
+static void go_hold(void);
 
 /* Up/down pick a row (the hull, then each part); left/right the alloy to
  * rebuild it in; ENTER repairs, 2nd rebuilds, DEL stops the current job,
@@ -1078,6 +1080,10 @@ static void update_systems(uint32_t now)
             go_refit(ST_SYSTEMS);
         else
             go_play();
+        return;
+    }
+    if (input_pressed(2, kb_Alpha)) {
+        go_hold();
         return;
     }
     if (world.have_systems) {
@@ -1128,6 +1134,49 @@ static void update_systems(uint32_t now)
         return;
     game_age_effects();
     render_systems(sys_sel, sys_alloy, now);
+}
+
+/* ---- [alpha] on Systems: the cargo hold, docked or in space ------------- */
+
+#define HOLD_POLL_MS 2000u
+
+static uint8_t hold_sel;
+static uint32_t hold_polled;
+
+static void go_hold(void)
+{
+    state = ST_HOLD;
+    world.have_market = false;
+    send_trade(0, 0);                /* MARKET: in space, just the hold */
+    hold_polled = now_ms();
+}
+
+static void update_hold(uint32_t now)
+{
+    uint8_t n;
+    if (input_pressed(6, kb_Clear) || input_pressed(2, kb_Alpha)) {
+        go_systems();
+        return;
+    }
+    if (input_pressed(1, kb_Yequ) && (world.st.flags & STF_DOCKED)) {
+        press_yequ();                /* the station's Supplies screen */
+        return;
+    }
+    n = hold_count();
+    if (hold_sel >= n)
+        hold_sel = n ? (uint8_t)(n - 1) : 0;
+    if (input_repeat(7, kb_Up) && hold_sel > 0)
+        hold_sel--;
+    if (input_repeat(7, kb_Down) && hold_sel + 1 < n)
+        hold_sel++;
+    if ((uint32_t)(now - hold_polled) >= HOLD_POLL_MS) {
+        send_trade(0, 0);            /* the hold changes as launchers load */
+        hold_polled = now;
+    }
+    if (!session_tick(now, 0, true, false))
+        return;
+    game_age_effects();
+    render_hold(hold_sel, now);
 }
 
 /* ---- [stat] on Systems: a part's stats, upgrades and rounds -------- */
@@ -1296,7 +1345,7 @@ static void update_popup(uint32_t now)
 static bool in_session(app_state_t s)
 {
     return s == ST_SHIPYARD || s == ST_PLAY || s == ST_MAP || s == ST_POWER ||
-           s == ST_MARKET || s == ST_SYSTEMS || s == ST_PART;
+           s == ST_MARKET || s == ST_SYSTEMS || s == ST_HOLD || s == ST_PART;
 }
 
 int main(void)
@@ -1384,7 +1433,7 @@ int main(void)
 #endif
         input_scan();
         if (state == ST_PLAY && last_state != ST_PLAY)
-            fire_masked = true;      /* a key held over from another screen */
+            ctl_masked = 0xFFFFu;    /* keys held over from another screen */
         last_state = state;
         if (popup_pending && in_session(state)) {
             popup_pending = false;
@@ -1402,6 +1451,7 @@ int main(void)
         case ST_POWER:     update_power(now); break;
         case ST_MARKET:    update_market(now); break;
         case ST_SYSTEMS:   update_systems(now); break;
+        case ST_HOLD:      update_hold(now); break;
         case ST_PART:      update_part(now); break;
         case ST_NOTICE:    update_notice(); break;
         case ST_POPUP:     update_popup(now); break;

@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        14
+#define PROTO_MINOR        16
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -88,6 +88,7 @@
 #define ACT_CANCEL_COURSE  8
 #define ACT_DOCK_ORBIT     9   /* [y=]: dock at a station / orbit a planet / leave orbit */
 #define ACT_FIRE_AT_WILL   10  /* [alpha]: every weapon bearing on the lock empties at it */
+#define ACT_FILM_BATTLE    11  /* [sto->]: film the battle just over (offered for 30 s) */
 
 /* POWER_SET / POWER systems */
 #define SYS_ENGINES        0
