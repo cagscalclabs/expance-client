@@ -93,11 +93,12 @@ for item, n in ((0, 0), (1, 5), (1, -2), (1, 30000), (7, 1)):
 # [window] systems: buy plates, rebuild a part (docked: 4x), stop, repair refused docked
 out.write(P.encode(sim.trade(pid, SH.ItemId.DURASTEEL, 1)))     # salvage only: refused
 s.cargo.clear()
-s.cargo.update({SH.ItemId.STEEL: 3, SH.ItemId.TITANIUM: 60, SH.ItemId.DURASTEEL: 1})
+s.cargo.update({SH.ItemId.STEEL: 3, SH.ItemId.TITANIUM: 100, SH.ItemId.DURASTEEL: 1})
 _fight, sim.players[pid].fight = sim.players[pid].fight, None
 _sec, _slot, _ = next(iter(s.design.parts()))
 for op, sec, slot, alloy in ((0, 0, 0, 0), (2, int(_sec), _slot, 1), (0, 0, 0, 0), (3, 0, 0, 0),
-                             (1, 0xFF, 0, 0), (2, 0xFF, 0, 2)):
+                             (1, 0xFF, 0, 0), (2, 0xFF, 0, 2), (2, 0xFF, 0, 1), (0, 0, 0, 0),
+                             (3, 0, 0, 0)):     # hull: durasteel refused, titanium frame, stop
     out.write(P.encode(sim.systems(pid, op, sec, slot, alloy)))
 out.write(P.encode(sim.systems(pid, 2, int(_sec), _slot, 1)))   # a build left running
 sim.players[pid].fight = _fight

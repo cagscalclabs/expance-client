@@ -65,6 +65,7 @@ static int encode_all(void)
     fwrite(out, 1, proto_enc_target(out, 0, 0), stdout);
     fwrite(out, 1, proto_enc_systems_op(out, SYS_OP_BUILD, 3, 1, ALLOY_DURASTEEL), stdout);
     fwrite(out, 1, proto_enc_systems_op(out, SYS_OP_REPAIR, SYS_HULL, 0, 0), stdout);
+    fwrite(out, 1, proto_enc_systems_op(out, SYS_OP_BUILD, SYS_HULL, 0, ALLOY_TITANIUM), stdout);
     fwrite(out, 1, proto_enc_manifest(out, manifest, 3), stdout);
     n = proto_enc_asset_header(out, TAG_SHIP, sizeof model, 0, sizeof model);
     fwrite(out, 1, n, stdout);
@@ -129,10 +130,12 @@ int main(int argc, char **argv)
                        m.u.market.text);
         } else if (m.type == MSG_SYSTEMS) {
             systems++;
-            printf("SYSTEMS flags 0x%02x: %u row(s), plates %u/%u/%u, job %u (%u s), \"%s\"\n",
+            printf("SYSTEMS flags 0x%02x: %u row(s), plates %u/%u/%u, hull alloy %u "
+                   "(rebuild %u plates, %u s), job %u/0x%02x (%u s), \"%s\"\n",
                    m.u.systems.flags, m.u.systems.count, m.u.systems.plates[0],
-                   m.u.systems.plates[1], m.u.systems.plates[2], m.u.systems.job,
-                   m.u.systems.job_left, m.u.systems.text);
+                   m.u.systems.plates[1], m.u.systems.plates[2], m.u.systems.hull_alloy,
+                   m.u.systems.hull_plates, m.u.systems.hull_build_s, m.u.systems.job,
+                   m.u.systems.job_section, m.u.systems.job_left, m.u.systems.text);
         } else if (m.type == MSG_PALETTE) {
             palettes++;
         } else if (m.type == MSG_TOKENS) {

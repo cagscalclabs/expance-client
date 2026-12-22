@@ -427,8 +427,11 @@ static proto_result_t dec_systems(reader_t *r, msg_systems_t *m)
     m->job_alloy = rd_u8(r);
     m->job_left = rd_u16(r);
     m->hull = rd_u8(r);
+    m->hull_alloy = rd_u8(r);
+    m->hull_plates = rd_u16(r);
+    m->hull_build_s = rd_u16(r);
     n = rd_u8(r);
-    if (r->bad || n > SYSTEMS_MAX || m->hull > 100)
+    if (r->bad || n > SYSTEMS_MAX || m->hull > 100 || m->hull_alloy >= ALLOY_COUNT)
         return PROTO_MALFORMED;
     m->count = 0;
     for (i = 0; i < n; i++) {

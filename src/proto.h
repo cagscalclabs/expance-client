@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        11
+#define PROTO_MINOR        12
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -475,6 +475,9 @@ typedef struct {
     uint8_t       job, job_section, job_slot, job_alloy;
     uint16_t      job_left;              /* s */
     uint8_t       hull;                  /* % */
+    uint8_t       hull_alloy;            /* the frame's ALLOY_* */
+    uint16_t      hull_plates;           /* plates of the next alloy a frame rebuild takes */
+    uint16_t      hull_build_s;          /* s a frame rebuild would take from here */
     uint8_t       count;
     systems_row_t rows[SYSTEMS_MAX];
     char          text[SYSTEMS_TEXT_MAX + 1];

@@ -2661,7 +2661,7 @@ void render_systems(uint8_t sel, uint8_t alloy, uint32_t now)
     n = (uint8_t)(sy->count + 1);
     first = sel >= SYS_ROWS_SHOWN ? (uint8_t)(sel - SYS_ROWS_SHOWN + 1) : 0;
     for (i = first; i < n && i < first + SYS_ROWS_SHOWN; i++) {
-        uint8_t sec = SYS_HULL, slot = 0, part = 0, al = ALLOY_STEEL, hp = sy->hull;
+        uint8_t sec = SYS_HULL, slot = 0, part = 0, al = sy->hull_alloy, hp = sy->hull;
         bool busy;
         if (i) {
             const systems_row_t *x = &sy->rows[i - 1];
@@ -2699,12 +2699,13 @@ void render_systems(uint8_t sel, uint8_t alloy, uint32_t now)
     /* the selected row: what a rebuild would take */
     y = SYS_ROW_Y + SYS_ROWS_SHOWN * SYS_ROW_H + 6;
     p = buf;
-    if (!sel) {
-        memcpy(p, "ENTER: repair, 1 steel plate per 10 pts", 39);
-        p += 39;
-    } else if (sel <= sy->count) {
-        const systems_row_t *x = &sy->rows[sel - 1];
-        if (alloy <= x->alloy || alloy >= ALLOY_COUNT) {
+    if (sel <= sy->count) {
+        /* the hull row (0): the frame, repaired in plates of its own alloy */
+        const systems_row_t *x = sel ? &sy->rows[sel - 1] : NULL;
+        uint8_t cur = x ? x->alloy : sy->hull_alloy;
+        uint16_t plates = x ? x->plates : sy->hull_plates;
+        uint16_t build_s = x ? x->build_s : sy->hull_build_s;
+        if (alloy <= cur || alloy >= ALLOY_COUNT) {
             memcpy(p, "Best alloy already", 18);
             p += 18;
         } else {
@@ -2713,11 +2714,11 @@ void render_systems(uint8_t sel, uint8_t alloy, uint32_t now)
             memcpy(p, alloy_names[alloy], k);
             p += k;
             memcpy(p, "> ", 2);
-            p = fmt_u32(p + 2, x->plates);
+            p = fmt_u32(p + 2, plates);
             memcpy(p, " plates (have ", 14);
             p = fmt_u32(p + 14, sy->plates[alloy]);
             memcpy(p, "), ", 3);
-            p = fmt_secs(p + 3, x->build_s);
+            p = fmt_secs(p + 3, build_s);
         }
     }
     *p = '\0';

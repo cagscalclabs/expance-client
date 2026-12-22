@@ -1050,7 +1050,7 @@ static void update_systems(uint32_t now)
         return;
     }
     if (world.have_systems) {
-        uint8_t n = (uint8_t)(sy->count + 1), sec = SYS_HULL, slot = 0, cur = ALLOY_DURASTEEL;
+        uint8_t n = (uint8_t)(sy->count + 1), sec = SYS_HULL, slot = 0, cur = sy->hull_alloy;
         if (sy->flags & SYS_F_FIGHT) {
             game_log(CHAN_SYSTEM, "Systems: not during a fight.");
             go_play();
@@ -1080,7 +1080,7 @@ static void update_systems(uint32_t now)
             sys_alloy = cur + 1 < ALLOY_COUNT ? (uint8_t)(cur + 1) : cur;
         if (input_pressed(6, kb_Enter))
             send_systems(SYS_OP_REPAIR, sec, slot, 0);
-        else if (input_pressed(1, kb_2nd) && sys_sel && sys_alloy > cur)
+        else if (input_pressed(1, kb_2nd) && sys_alloy > cur)    /* a part, or the frame */
             send_systems(SYS_OP_BUILD, sec, slot, sys_alloy);
         else if (input_pressed(1, kb_Del) && sy->job)
             send_systems(SYS_OP_STOP, 0, 0, 0);
