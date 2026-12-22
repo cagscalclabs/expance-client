@@ -459,12 +459,27 @@ static bool process_frames(uint32_t now)
             login_active = true;
             break;
         case MSG_TOKENS: {
-            /* saved sign-in: keep them for this server (archived) */
+            /* saved sign-in: keep it for this server (archived) */
             char entry[SAVE_SERVER_MAX + 1];
             save_entry(entry, conn_host, conn_port);
-            auth_store(entry, msg.u.tokens.session, msg.u.tokens.refresh,
-                       msg.u.tokens.rlen);
+            auth_store(entry, msg.u.tokens.id, msg.u.tokens.key);
             assets_load();   /* a new variable can move EXPASSET: see write_save */
+            break;
+        }
+        case MSG_CHALLENGE: {
+            /* the server knows our saved sign-in: prove we hold its key.
+             * Without one (deleted meanwhile), a blank proof: the server
+             * then falls back to LOGIN. */
+            static uint8_t buf[PROTO_ENC_MAX];
+            uint8_t mac[PROOF_LEN];
+            char entry[SAVE_SERVER_MAX + 1];
+            if (welcomed)
+                break;
+            save_entry(entry, conn_host, conn_port);
+            if (!auth_prove(entry, msg.u.challenge.nonce, name_field, mac))
+                memset(mac, 0, sizeof mac);
+            net_send(buf, proto_enc_proof(buf, mac));
+            memset(mac, 0, sizeof mac);
             break;
         }
         case MSG_REJECT:
@@ -573,20 +588,17 @@ static void update_handshake(uint32_t now)
         if (hs_step < 3) {
             static uint8_t buf[PROTO_ENC_MAX];
             char entry[SAVE_SERVER_MAX + 1];
-            const uint8_t *session = NULL, *refresh = NULL;
-            uint16_t rlen = 0;
+            const uint8_t *id = NULL, *key;
             uint8_t n;
             hs_step = 3;
             hs_start_ms = now;
-            /* an earlier sign-in's tokens, if any: session, then refresh */
+            /* an earlier sign-in's ID, if any (the key stays here) */
             save_entry(entry, conn_host, conn_port);
-            if (!auth_find(entry, &session, &refresh, &rlen)) {
-                session = NULL;
-                rlen = 0;
-            }
-            n = proto_enc_hello(buf, name_field, session, rlen);
+            if (!auth_find(entry, &id, &key))
+                id = NULL;
+            n = proto_enc_hello(buf, name_field, id);
             if (n)
-                net_send_big(buf, n, refresh, rlen);
+                net_send(buf, n);
         }
         detail = welcomed ? "Loading shipyard..." : "Waiting for WELCOME...";
         if ((uint32_t)(now - hs_start_ms) > WELCOME_TIMEOUT_MS) {

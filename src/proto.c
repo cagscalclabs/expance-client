@@ -555,19 +555,19 @@ proto_result_t proto_decode(uint8_t type, const uint8_t *payload,
         rd_str(&r, out->u.login.url, PROTO_TEXT_MAX);
         rd_str(&r, out->u.login.code, LOGIN_CODE_MAX);
         break;
-    case MSG_TOKENS: {
-        msg_tokens_t *t = &out->u.tokens;
-        if (rd_u8(&r) != SESSION_TOKEN_LEN)
+    case MSG_TOKENS:
+        if (r.left < SESSION_ID_LEN + SESSION_KEY_LEN)
             return PROTO_MALFORMED;
-        t->session = r.p;
-        rd_skip(&r, SESSION_TOKEN_LEN);
-        t->rlen = rd_u16(&r);
-        t->refresh = r.p;
-        if (r.bad || t->rlen > r.left || !proto_refresh_ok(t->refresh, t->rlen))
-            return PROTO_MALFORMED;
-        rd_skip(&r, t->rlen);
+        out->u.tokens.id = r.p;
+        out->u.tokens.key = r.p + SESSION_ID_LEN;
+        rd_skip(&r, SESSION_ID_LEN + SESSION_KEY_LEN);
         break;
-    }
+    case MSG_CHALLENGE:
+        if (r.left < NONCE_LEN)
+            return PROTO_MALFORMED;
+        memcpy(out->u.challenge.nonce, r.p, NONCE_LEN);
+        rd_skip(&r, NONCE_LEN);
+        break;
     case MSG_SECTOR:
         return dec_sector(&r, &out->u.sector);
     case MSG_STATUS:
@@ -832,31 +832,26 @@ static uint8_t *frame_begin(uint8_t *out, uint8_t type, uint16_t payload_len)
     return out + 3;
 }
 
-bool proto_refresh_ok(const uint8_t *t, uint16_t n)
+static bool name_ok(const char *name, size_t n)
 {
-    uint16_t i;
-    if (n > REFRESH_MAX)
+    size_t i;
+    if (n < PROTO_NAME_MIN || n > PROTO_NAME_MAX)
         return false;
     for (i = 0; i < n; i++)
-        if (t[i] < 0x21 || t[i] > 0x7E)
+        if (!proto_char_ok(name[i]))
             return false;
     return true;
 }
 
-uint8_t proto_enc_hello(uint8_t *out, const char *name, const uint8_t *session,
-                        uint16_t rlen)
+uint8_t proto_enc_hello(uint8_t *out, const char *name, const uint8_t *session_id)
 {
     size_t n = strlen(name);
-    uint8_t s = session ? SESSION_TOKEN_LEN : 0;
+    uint8_t s = session_id ? SESSION_ID_LEN : 0;
     uint8_t *p;
-    size_t i;
 
-    if (n < PROTO_NAME_MIN || n > PROTO_NAME_MAX || rlen > REFRESH_MAX)
+    if (!name_ok(name, n))
         return 0;
-    for (i = 0; i < n; i++)
-        if (!proto_char_ok(name[i]))
-            return 0;
-    p = frame_begin(out, MSG_HELLO, (uint16_t)(3u + n + 1u + s + 2u + rlen));
+    p = frame_begin(out, MSG_HELLO, (uint16_t)(3u + n + 1u + s));
     p[0] = PROTO_MAJOR;
     p[1] = PROTO_MINOR;
     p[2] = (uint8_t)n;
@@ -864,11 +859,33 @@ uint8_t proto_enc_hello(uint8_t *out, const char *name, const uint8_t *session,
     p += 3 + n;
     *p++ = s;
     if (s)
-        memcpy(p, session, s);
-    p += s;
-    p[0] = (uint8_t)(rlen & 0xFF);
-    p[1] = (uint8_t)(rlen >> 8);
-    return (uint8_t)(p + 2 - out);
+        memcpy(p, session_id, s);
+    return (uint8_t)(p + s - out);
+}
+
+uint8_t proto_enc_proof(uint8_t *out, const uint8_t *mac)
+{
+    memcpy(frame_begin(out, MSG_PROOF, PROOF_LEN), mac, PROOF_LEN);
+    return PROTO_HDR_LEN + 1 + PROOF_LEN;
+}
+
+uint8_t proto_proof_msg(uint8_t *out, const uint8_t *nonce, const uint8_t *session_id,
+                        const char *name)
+{
+    size_t n = strlen(name);
+    uint8_t *p = out;
+
+    if (!name_ok(name, n))
+        return 0;
+    memcpy(p, PROOF_LABEL, PROOF_LABEL_LEN);
+    p += PROOF_LABEL_LEN;
+    memcpy(p, nonce, NONCE_LEN);
+    p += NONCE_LEN;
+    memcpy(p, session_id, SESSION_ID_LEN);
+    p += SESSION_ID_LEN;
+    *p++ = (uint8_t)n;
+    memcpy(p, name, n);
+    return (uint8_t)(p + n - out);
 }
 
 uint8_t proto_enc_ping(uint8_t *out, uint16_t token)

@@ -42,13 +42,15 @@ static int encode_all(void)
         for (i = 0; i < d.n[s]; i++)
             d.slot[s][i] = (uint8_t)(s * 2 + i + 1);
     }
-    fwrite(out, 1, proto_enc_hello(out, "Kai", NULL, 0), stdout);
-    {                                    /* with tokens: the refresh token follows */
-        uint8_t sess[SESSION_TOKEN_LEN];
-        for (i = 0; i < SESSION_TOKEN_LEN; i++)
-            sess[i] = i;
-        fwrite(out, 1, proto_enc_hello(out, "Kai", sess, 4), stdout);
-        fwrite("rt-1", 1, 4, stdout);
+    fwrite(out, 1, proto_enc_hello(out, "Kai", NULL), stdout);
+    {                                    /* naming a saved sign-in, then its proof */
+        uint8_t sid[SESSION_ID_LEN], mac[PROOF_LEN];
+        for (i = 0; i < SESSION_ID_LEN; i++)
+            sid[i] = (uint8_t)(0xC0 + i);
+        for (i = 0; i < PROOF_LEN; i++)
+            mac[i] = i;
+        fwrite(out, 1, proto_enc_hello(out, "Kai", sid), stdout);
+        fwrite(out, 1, proto_enc_proof(out, mac), stdout);
     }
     fwrite(out, 1, proto_enc_ping(out, 0xBEEF), stdout);
     fwrite(out, 1, proto_enc_input(out, 7, 0x0121, 0xBEEF), stdout);
@@ -192,10 +194,12 @@ int main(int argc, char **argv)
                    m.u.systems.text);
         } else if (m.type == MSG_PALETTE) {
             palettes++;
+        } else if (m.type == MSG_CHALLENGE) {
+            printf("CHALLENGE: nonce %02x..%02x\n", m.u.challenge.nonce[0],
+                   m.u.challenge.nonce[NONCE_LEN - 1]);
         } else if (m.type == MSG_TOKENS) {
             tokens++;
-            printf("TOKENS: session %u bytes, refresh %u bytes\n", SESSION_TOKEN_LEN,
-                   m.u.tokens.rlen);
+            printf("TOKENS: id %02x.., key %u bytes\n", m.u.tokens.id[0], SESSION_KEY_LEN);
         } else if (m.type == MSG_NOTICE) {
             notices++;
             printf("NOTICE \"%s\": %u chars\n", m.u.notice.title, m.u.notice.len);

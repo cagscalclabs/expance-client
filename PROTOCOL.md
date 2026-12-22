@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.13
+# ExpanCE wire protocol, version 1.14
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -27,6 +27,7 @@ here and lands in both repos together.
 | 1.11 | SECTOR bodies carry a name (`str`, at most 12 chars; empty = the client names it). The alpha world is the solar system |
 | 1.12 | The hull frame has an alloy too: SYSTEMS carries the hull row's `hull_alloy`, `hull_plates` and `hull_build_s` after `hull`, and SYSTEMS_OP op 2 (rebuild) takes section 0xFF. Hull repairs are paid in the frame's alloy |
 | 1.13 | Weapons and the workshop queue: weapons fire from their section's mount within an arc; ACTION 10 fire at will; power failure (STATUS `flags2` after `credits`); MARKET rows carry a category (`cat` after `max_buy`, up to 24 rows) and sell salvo rockets, heavy torpedoes and hardpoint kits (items 7–9); PARTS may span several frames (`total`, `first` before `count`); SYSTEMS carries `queued`, `kits`, `slot_plates`, `slot_mask` after `hull_build_s`; SYSTEMS_OP ops 4–7 (part stats, upgrade, load a munition, fit a hardpoint) and the PART message (0xA7); a design row may be longer than the frame's slot count by the hardpoints fitted |
+| 1.14 | Saved sign-in without sending secrets again: TOKENS carries a session ID (8 bytes) and a key (32 bytes); HELLO names the ID only, the server answers CHALLENGE (0x86, a nonce) and the client proves it holds the key with PROOF (0x04, an HMAC-SHA256). The provider's refresh token is no longer sent to the client |
 
 ## Transport
 
@@ -77,9 +78,10 @@ Trailing bytes after a known message's fields are ignored.
 
 | type | name   | payload |
 |------|--------|---------|
-| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=13), `str name` (1–16 chars), `u8 s` (0 or 32), `s` bytes session token, `u16 r` (≤ 960), `r` bytes refresh token (printable ASCII, no spaces): the TOKENS of an earlier sign-in to this server, or empty (below) |
+| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=14), `str name` (1–16 chars), `u8 n` (0 or 8), `n` bytes session ID: the saved sign-in this client holds for this server, or none (below) |
 | 0x02 | PING   | `u16 token` |
 | 0x03 | BYE    | — |
+| 0x04 | PROOF  | `32 bytes mac`: the answer to CHALLENGE (below) |
 | 0x10 | INPUT  | `u8 seq`, `u16 controls` (bitfield below), `u16 t`: the client's clock when it sent this (ms, wrapping) |
 | 0x12 | SCAN   | — (request LONGSCAN of the surrounding sectors) |
 | 0x13 | ACTION | `u8 action` (below), one-shot |
@@ -300,7 +302,8 @@ ASSET_MANIFEST replaces the earlier one; an asset is kept until replaced.
 | 0x82 | REJECT        | `u8 reason`, `str text`, then the server closes |
 | 0x83 | PONG          | `u16 token` |
 | 0x84 | LOGIN         | `u16 expires` (seconds), `str url` (≤ 96 chars), `str code` (≤ 16 chars): sign in before WELCOME (below) |
-| 0x85 | TOKENS        | `u8 s` (= 32), `s` bytes session token, `u16 r` (≤ 960), `r` bytes refresh token (may be empty): keep them for this server (below) |
+| 0x85 | TOKENS        | `8 bytes id`, `32 bytes key`: a saved sign-in; keep both for this server (below) |
+| 0x86 | CHALLENGE     | `16 bytes nonce`: HELLO's session ID is known; prove the key with PROOF (below) |
 | 0x90 | SECTOR        | sector chart, on launch and whenever the ship enters another sector (below) |
 | 0x92 | STATUS        | own ship (below), on change (≤ 5/s) and at least 1/s |
 | 0x93 | EVENT         | `u8 kind`, `u16 a`, `u16 b` (below) |
@@ -345,28 +348,39 @@ belong to the account. A server without accounts (development) sends
 WELCOME straight away and callsigns are not authenticated (and ignores
 HELLO's tokens).
 
-**Saved sign-in.** After a sign-in with the code, or with a refresh token,
-the server follows WELCOME and the catalog with TOKENS: a session token (32
-random bytes) and the login provider's refresh token (empty if the provider
-gave none). The client keeps both with that server's entry, replacing any
-earlier ones, and sends them in every later HELLO to that server. The
-server tries them in turn:
+**Saved sign-in.** After a sign-in with the code, the server follows
+WELCOME and the catalog with TOKENS: a session ID (8 random bytes, not a
+secret) and a key (32 random bytes, a secret). The client keeps both with
+that server's entry, replacing any earlier ones. The key crosses the wire
+only that once: the connection is plain TCP, so later sign-ins prove the
+key instead of sending it.
 
-1. The session token: if the server knows it, the player is signed in at
-   once (WELCOME, no LOGIN) and keeps the tokens it has (no TOKENS).
-   Session tokens survive server restarts (the server stores only their
-   SHA-256) and expire after 7 days unused; an account keeps its 8 most
-   recently used.
-2. Otherwise the refresh token, redeemed at the provider: if it is still
-   valid, the player is signed in without the code and gets new TOKENS (a
-   provider may rotate refresh tokens, so the old one is then spent). How
-   long it lasts is the provider's setting.
-3. Otherwise, or with no tokens, LOGIN as above.
+The client names the ID in every later HELLO to that server. If the server
+knows it, it answers CHALLENGE with a fresh random nonce, and the client
+answers PROOF:
 
-The callsign rules apply whichever way the player signs in. The connection
-is plain TCP, so the tokens are as private as the network. A refresh token
-alone signs no one in: only the server, with its client secret, can redeem
-it. A client that forgets a server forgets its tokens too.
+    mac = HMAC-SHA256(key, "EXPANCE-PROOF" | nonce | id | u8 len | name)
+
+where `"EXPANCE-PROOF"` is those 13 ASCII bytes, `|` is concatenation and
+`name` is the callsign exactly as sent in HELLO, after its length byte. A
+right proof signs the player in at once (WELCOME, no LOGIN; no TOKENS: the
+client keeps what it has). Meanwhile the client may only send PING and BYE,
+and must answer within the handshake timeout.
+
+The server sends LOGIN instead (the code, as above) when HELLO names no
+ID, an ID it does not know, or one that expired, and after a wrong proof.
+A wrong proof does not cancel the saved sign-in (anyone can see the ID, so
+it must not let them sign its owner out). A proof is good for its nonce
+only, so a recorded login cannot be replayed, and for its callsign only.
+
+Saved sign-ins survive server restarts and expire after 30 days unused; an
+account keeps its 8 most recently used. The server stores each key masked
+with a secret that is not kept with its data. A client that forgets a
+server forgets its saved sign-in too.
+
+Test vector: key = bytes 0x00..0x1F, nonce = 0xA0..0xAF, id = 0xC0..0xC7,
+name `Kai` give mac
+`f705224476ac2e34734eb3b5e6dc278e28eb41d984fcf9d6641518ef33e580d4`.
 
 ### SECTOR
 
@@ -872,7 +886,7 @@ shots, 12 hits (38%), dealt 240, took 85, 1 kill."
 C: HELLO        S: [LOGIN ... player signs in elsewhere ...]   (servers with accounts;
                    meanwhile C: PING / BYE only)
                 S: WELCOME, PALETTE, PARTS..., FRAMES, TEMPLATES   (or REJECT + close)
-                   [TOKENS]   (after a sign-in with the code or a refresh token)
+                   [TOKENS]   (after a sign-in with the code)
 C: ASSET_MANIFEST, ASSET...  S: NOTICE, [PALETTE], ASSET_RESULT...   (optional, any time)
 C: DESIGN(0)... S: DESIGN_RESULT                          (shipyard, any number)
 C: DESIGN(1)    S: DESIGN_RESULT(ok), EVENT(launched), SECTOR, MESSAGE..., STATUS

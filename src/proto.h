@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        13
+#define PROTO_MINOR        14
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -52,6 +52,7 @@
 #define MSG_HELLO          0x01
 #define MSG_PING           0x02
 #define MSG_BYE            0x03
+#define MSG_PROOF          0x04
 #define MSG_INPUT          0x10
 #define MSG_SCAN           0x12
 #define MSG_ACTION         0x13
@@ -107,6 +108,7 @@
 #define MSG_PONG           0x83
 #define MSG_LOGIN          0x84
 #define MSG_TOKENS         0x85
+#define MSG_CHALLENGE      0x86
 #define MSG_SECTOR         0x90
 #define MSG_STATUS         0x92
 #define MSG_EVENT          0x93
@@ -291,15 +293,22 @@ typedef struct {
     char     code[LOGIN_CODE_MAX + 1];
 } msg_login_t;
 
-/* TOKENS: keep these for this server, send them in the next HELLO (saved
- * sign-in). Secrets: never shown or logged. Both point into the frame. */
-#define SESSION_TOKEN_LEN 32
-#define REFRESH_MAX       960
+/* TOKENS: a saved sign-in for this server. The ID goes in the next HELLO;
+ * the key never goes back on the wire (PROOF proves it). The key is a
+ * secret: never shown or logged. Both point into the frame. */
+#define SESSION_ID_LEN  8
+#define SESSION_KEY_LEN 32
 typedef struct {
-    const uint8_t *session;              /* SESSION_TOKEN_LEN bytes */
-    const uint8_t *refresh;              /* rlen bytes, 0x21-0x7E */
-    uint16_t       rlen;                 /* <= REFRESH_MAX (0: none) */
+    const uint8_t *id;                   /* SESSION_ID_LEN bytes */
+    const uint8_t *key;                  /* SESSION_KEY_LEN bytes */
 } msg_tokens_t;
+
+/* CHALLENGE: HELLO's session ID is known; answer PROOF (proto_proof_msg). */
+#define NONCE_LEN 16
+#define PROOF_LEN 32                     /* HMAC-SHA256 */
+typedef struct {
+    uint8_t nonce[NONCE_LEN];
+} msg_challenge_t;
 
 /* One static body of the current sector (chart units: fix32 light-seconds
  * from the sector centre). */
@@ -575,6 +584,7 @@ typedef struct {
         msg_reject_t        reject;
         msg_login_t         login;
         msg_tokens_t        tokens;
+        msg_challenge_t     challenge;
         uint16_t            pong_token;
         msg_sector_t        sector;
         msg_status_t        status;
@@ -654,13 +664,17 @@ uint8_t proto_read_templates(const msg_list_t *l, template_t *out, uint8_t max,
  * return its total size in bytes; 0 on invalid arguments. out must hold
  * PROTO_ENC_MAX bytes. */
 #define PROTO_ENC_MAX (PROTO_HDR_LEN + 2 + 2 * (ASSET_MAX_TAG + 1))
-/* HELLO with an earlier sign-in's tokens (session NULL / rlen 0: none).
- * Writes everything but the refresh token's rlen bytes, which the caller
- * sends straight after (the frame length counts them). */
-uint8_t proto_enc_hello(uint8_t *out, const char *name, const uint8_t *session,
-                        uint16_t rlen);
-/* A refresh token the protocol allows: <= REFRESH_MAX bytes of 0x21-0x7E. */
-bool proto_refresh_ok(const uint8_t *t, uint16_t n);
+/* HELLO naming a saved sign-in (session_id: SESSION_ID_LEN bytes, or NULL). */
+uint8_t proto_enc_hello(uint8_t *out, const char *name, const uint8_t *session_id);
+/* PROOF: mac = HMAC-SHA256(key, the bytes of proto_proof_msg). */
+uint8_t proto_enc_proof(uint8_t *out, const uint8_t *mac);
+/* The bytes PROOF's HMAC covers: "EXPANCE-PROOF" | nonce | id | u8 len | name
+ * (out: PROOF_MSG_MAX bytes). Returns the length; 0 on an invalid name. */
+#define PROOF_LABEL     "EXPANCE-PROOF"
+#define PROOF_LABEL_LEN 13
+#define PROOF_MSG_MAX   (PROOF_LABEL_LEN + NONCE_LEN + SESSION_ID_LEN + 1 + PROTO_NAME_MAX)
+uint8_t proto_proof_msg(uint8_t *out, const uint8_t *nonce, const uint8_t *session_id,
+                        const char *name);
 uint8_t proto_enc_ping(uint8_t *out, uint16_t token);
 uint8_t proto_enc_bye(uint8_t *out);
 /* t: now_ms() when sent (wraps); the server replays the steering timeline */

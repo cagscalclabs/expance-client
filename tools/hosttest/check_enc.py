@@ -18,7 +18,8 @@ _w = P.Writer()
 MODEL.write(_w)
 VALUE = bytes(_w.buf)
 EXPECT = [P.Hello(P.PROTO_MAJOR, P.PROTO_MINOR, "Kai"),
-          P.Hello(P.PROTO_MAJOR, P.PROTO_MINOR, "Kai", bytes(range(32)), "rt-1"), P.Ping(0xBEEF), P.Input(7, 0x0121, 0xBEEF),
+          P.Hello(P.PROTO_MAJOR, P.PROTO_MINOR, "Kai", bytes(range(0xC0, 0xC8))),
+          P.Proof(bytes(range(32))), P.Ping(0xBEEF), P.Input(7, 0x0121, 0xBEEF),
           P.Scan(), P.ActionMsg(3), P.ViewAck(0x1234), P.DesignMsg(1, DESIGN),
           P.PowerSet(P.System.SHIELDS, 4), P.Course(129, 127, 0xFF), P.Course(3, 250, 2),
           P.Trade(1, 12), P.Trade(1, -300), P.Target(0x1234, 1), P.Target(0, 0),
