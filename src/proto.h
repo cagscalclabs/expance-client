@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        10
+#define PROTO_MINOR        11
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -141,7 +141,8 @@
 #define BODY_STATION       3
 #define BODY_ASTEROIDS     4
 #define BODY_NEBULA        5
-#define BODY_BYTES         17     /* u8 kind, fix32 x y z, u32 radius_km */
+#define BODY_BYTES         17     /* u8 kind, fix32 x y z, u32 radius_km (then str name) */
+#define BODY_NAME_MAX      12     /* SECTOR body name, chars ("" = name it by kind) */
 
 /* contact kinds */
 #define CK_PLAYER          1
@@ -300,6 +301,7 @@ typedef struct {
     uint8_t  kind;
     int32_t  x, y, z;
     uint32_t radius_km;
+    char     name[BODY_NAME_MAX + 1];   /* "" = no proper name */
 } body_t;
 
 typedef struct {
@@ -307,7 +309,7 @@ typedef struct {
     uint16_t       seed;
     uint8_t        count;
     uint8_t        stations, stars;
-    const uint8_t *bodies;    /* count x BODY_BYTES, validated */
+    const uint8_t *bodies;    /* count x {BODY_BYTES, str name}, validated */
 } msg_sector_t;
 
 typedef struct {

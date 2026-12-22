@@ -145,12 +145,17 @@ static proto_result_t dec_sector(reader_t *r, msg_sector_t *m)
     m->seed = rd_u16(r);
     m->count = rd_u8(r);
     m->stations = m->stars = 0;
-    if (r->bad || m->count > PROTO_MAX_BODIES ||
-        r->left < (uint16_t)m->count * BODY_BYTES)
+    if (r->bad || m->count > PROTO_MAX_BODIES)
         return PROTO_MALFORMED;
     m->bodies = r->p;
-    for (i = 0; i < m->count; i++) {
-        uint8_t kind = m->bodies[(uint16_t)i * BODY_BYTES];
+    for (i = 0; i < m->count; i++) {        /* variable length: walk them */
+        uint8_t kind, n;
+        if (r->left < BODY_BYTES + 1)
+            return PROTO_MALFORMED;
+        kind = r->p[0];
+        n = r->p[BODY_BYTES];
+        if (n > BODY_NAME_MAX || !rd_skip(r, BODY_BYTES + 1 + n))
+            return PROTO_MALFORMED;
         if (kind == BODY_STATION) m->stations++;
         if (kind == BODY_STAR) m->stars++;
     }
@@ -159,12 +164,21 @@ static proto_result_t dec_sector(reader_t *r, msg_sector_t *m)
 
 void proto_sector_body(const msg_sector_t *s, uint8_t i, body_t *b)
 {
-    const uint8_t *p = s->bodies + (uint16_t)i * BODY_BYTES;
+    const uint8_t *p = s->bodies;
+    uint8_t j, n;
+    while (i--)                             /* validated by dec_sector */
+        p += BODY_BYTES + 1 + p[BODY_BYTES];
     b->kind = p[0];
     b->x = (int32_t)proto_u32(p + 1);
     b->y = (int32_t)proto_u32(p + 5);
     b->z = (int32_t)proto_u32(p + 9);
     b->radius_km = proto_u32(p + 13);
+    n = p[BODY_BYTES];
+    for (j = 0; j < n; j++) {
+        char c = (char)p[BODY_BYTES + 1 + j];
+        b->name[j] = proto_char_ok(c) ? c : '?';
+    }
+    b->name[n] = '\0';
 }
 
 static proto_result_t dec_status(reader_t *r, msg_status_t *m)

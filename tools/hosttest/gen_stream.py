@@ -131,3 +131,9 @@ for t in range(30000):
         break
 else:
     sys.exit("gen_stream: the course never left the home sector")
+
+# the alpha world's chart: every body named (SECTOR 1.11)
+_alpha = Sim(Galaxy(7470, "alpha"))
+_apid = _alpha.add_player("Host")
+_alpha.launch(_apid, tpl.design)
+out.write(P.encode(_alpha.sector_msg(_apid)))

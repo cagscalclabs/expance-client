@@ -136,6 +136,10 @@ char *game_body_name(char *dst, uint8_t i, bool short_name)
         strcpy(dst, "?");
         return dst;
     }
+    if (world.bodies[i].name[0]) {          /* the server's name ("Earth") */
+        strcpy(dst, world.bodies[i].name);
+        return dst;
+    }
     kind = world.bodies[i].kind;
     for (j = 0; j <= i; j++)
         if (world.bodies[j].kind == kind)

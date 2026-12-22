@@ -103,7 +103,25 @@ int main(int argc, char **argv)
                    r == PROTO_UNKNOWN ? "UNKNOWN" : "MALFORMED");
             continue;
         }
-        if (m.type == MSG_MARKET) {
+        if (m.type == MSG_SECTOR) {
+            /* every body decodes; a named sector (the alpha world) prints them */
+            body_t b;
+            uint8_t i, named = 0;
+            for (i = 0; i < m.u.sector.count; i++) {
+                proto_sector_body(&m.u.sector, i, &b);
+                if (strlen(b.name) > BODY_NAME_MAX) { printf("body name too long\n"); return 1; }
+                named += b.name[0] != '\0';
+            }
+            if (named) {
+                printf("SECTOR %u,%u: %u bodies, %u named:", m.u.sector.sx, m.u.sector.sy,
+                       m.u.sector.count, named);
+                for (i = 0; i < m.u.sector.count; i++) {
+                    proto_sector_body(&m.u.sector, i, &b);
+                    printf(" %s", b.name[0] ? b.name : "-");
+                }
+                printf("\n");
+            }
+        } else if (m.type == MSG_MARKET) {
             if (!markets++ || m.u.market.station != STATION_NONE)
                 printf("MARKET station %u: %u item(s), hold %lu/%lu kg, \"%s\"\n",
                        m.u.market.station, m.u.market.count,
