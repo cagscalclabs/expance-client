@@ -830,11 +830,13 @@ static uint16_t contact_id(uint8_t i)
     return (uint16_t)(c[0] | (c[1] << 8));
 }
 
-/* Tactical: pick a ship; ALPHA locks it, ENTER locks it and intercepts. */
+/* Tactical: pick a ship; ALPHA locks it, ENTER locks it and intercepts,
+ * 2nd locks it and follows it (the server refuses with sensors <= 50 %). */
 static void update_map_tactical(void)
 {
     static uint8_t idx[MAX_CONTACTS];
     uint8_t n = map_ships(idx), at = 0, i;
+    bool follow;
 
     for (i = 0; i < n; i++)
         if (contact_id(idx[i]) == map.ship)
@@ -848,8 +850,9 @@ static void update_map_tactical(void)
         return;
     if (input_pressed(2, kb_Alpha))
         send_target(map.ship, 0);
-    if (input_pressed(6, kb_Enter)) {
-        send_target(map.ship, TARGET_INTERCEPT);
+    follow = input_pressed(1, kb_2nd);
+    if (follow || input_pressed(6, kb_Enter)) {
+        send_target(map.ship, follow ? TARGET_FOLLOW : TARGET_INTERCEPT);
         world.course_set = false;    /* a ship, not a body: the footer says so */
         go_play();
     }
@@ -920,8 +923,8 @@ static void update_map(uint32_t now)
         map.gx = world.sx;
         map.gy = world.sy;
     }
-    if (input_pressed(1, kb_2nd))
-        send_scan();
+    if (input_pressed(1, kb_2nd) && !(map.mode == MAP_CHART && map.tactical))
+        send_scan();                 /* (on Tactical, [2nd] is follow) */
     if (input_pressed(1, kb_Del))
         send_action(ACT_CANCEL_COURSE);
     if (map.mode == MAP_CHART)

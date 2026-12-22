@@ -2067,9 +2067,9 @@ static const char *contact_label(uint8_t kind)
 /* Tactical: the ships on sensors, nearest first. */
 static void render_tactical_panel(const map_view_t *mv)
 {
-    static const char *const keys[6] = {
-        "ENTER intercept", "ALPHA lock", "<-/-> celestial", "+/- zoom", "DEL no course",
-        "GRAPH back",
+    static const char *const keys[7] = {
+        "ENTER intercept", "2nd follow", "ALPHA lock", "<-/-> celestial", "+/- zoom",
+        "DEL no course", "GRAPH back",
     };
     static uint8_t idx[MAX_CONTACTS];
     char buf[24];
@@ -2118,7 +2118,7 @@ static void render_tactical_panel(const map_view_t *mv)
     }
     text("Sensors: ships", PANEL_X, 134, C_CYAN);
     text("ally enemy neutral", PANEL_X, 144, C_DIM);
-    key_hints(keys, 6, 156);
+    key_hints(keys, 7, 156);
 }
 
 static void render_chart(const map_view_t *mv, uint32_t now)

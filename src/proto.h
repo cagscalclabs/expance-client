@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        7
+#define PROTO_MINOR        8
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -61,6 +61,7 @@
 #define MSG_TRADE          0x17
 #define MSG_TARGET         0x18
 #define TARGET_INTERCEPT   0x01   /* TARGET flags: also set an intercept course */
+#define TARGET_FOLLOW      0x02   /* ... or follow it (sensors above 50 %) */
 #define MSG_DESIGN         0x20
 #define MSG_ASSET          0x21
 #define MSG_ASSET_MANIFEST 0x22
@@ -544,7 +545,7 @@ uint8_t proto_enc_power_set(uint8_t *out, uint8_t system, uint8_t level);
 uint8_t proto_enc_course(uint8_t *out, uint8_t sx, uint8_t sy, uint8_t body);
 /* TRADE: count > 0 buys, < 0 sells, 0 asks for the MARKET */
 uint8_t proto_enc_trade(uint8_t *out, uint8_t item, int16_t count);
-/* TARGET: lock contact `id` (0 clears); flags TARGET_INTERCEPT. */
+/* TARGET: lock contact `id` (0 clears); flags TARGET_INTERCEPT / TARGET_FOLLOW. */
 uint8_t proto_enc_target(uint8_t *out, uint16_t id, uint8_t flags);
 uint8_t proto_enc_design(uint8_t *out, uint8_t mode, const design_t *d);
 /* entries: n x {u8 tag, u8 format}, n <= ASSET_MAX_TAG + 1 */
