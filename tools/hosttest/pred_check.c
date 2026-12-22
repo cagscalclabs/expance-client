@@ -12,7 +12,8 @@
  * own steering since the last pass. With the server steering by arrival
  * time instead (1.6), jitter changes how far the ship turns and every new
  * VIEW pulls the picture back. Also checked: the server's final heading
- * matches the client's.
+ * matches the client's, once the last INPUT has reached it (the keys stop
+ * at RUN_MS; the run goes on for TAIL_MS, longer than the worst delay).
  */
 #include <math.h>
 #include <stdio.h>
@@ -27,15 +28,28 @@ char *fmt_tenths(char *d, int32_t v) { (void)v; return d; }
 
 #define RATE   61.0                     /* deg/s, a Skiff Patrol */
 #define PX_DEG (277.0 * 3.14159265358979 / 180.0)
-#define RUN_MS 12000.0
+#define RUN_MS 12000.0                  /* scripted keys */
+#define TAIL_MS 600.0                   /* then none, until every INPUT has landed */
 #define MAXEV  4096
 
-static double rnd(double a, double b) { return a + (b - a) * rand() / (double)RAND_MAX; }
+/* Our own generator (xorshift32): rand() differs between C libraries, and
+ * the jitter must be the same on every machine (macOS here, glibc in CI). */
+static uint32_t rng_state;
+static void rng_seed(uint32_t s) { rng_state = s ? s : 1; }
+static uint32_t rng(void)
+{
+    uint32_t x = rng_state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return rng_state = x;
+}
+static double rnd(double a, double b) { return a + (b - a) * (rng() / 4294967295.0); }
 
 static uint16_t keys(uint32_t t)        /* a hold, a tap, a short turn, jinks */
 {
-    if (t < 500)
-        return 0;                       /* VIEWs (and the turn rate) first */
+    if (t < 500 || t >= RUN_MS)
+        return 0;                       /* VIEWs (and the turn rate) first; a quiet end */
     t = (t - 500) % 3000;
     if (t < 700) return CTL_YAW_RIGHT;
     if (t >= 1000 && t < 1060) return CTL_YAW_LEFT;
@@ -60,17 +74,17 @@ static double run(int replay, double lo, double hi, double *rate, double *drift)
     uint32_t last_send = 0;
     int in_n = 0, in_i = 0, v_n = 0, v_i = 0, px = 0, have = 0;
 
-    srand(7);
+    rng_seed(7);
     game_reset();
     world.rtt_ms = (uint16_t)(lo + hi);
-    while (t < RUN_MS) {
+    while (t < RUN_MS + TAIL_MS) {
         uint32_t now = (uint32_t)t;
         uint16_t k = keys(now);
         double dt;
 
         if (k != sent || now - last_send >= 1800u) {
             /* Nagle: now and then held until the next pass */
-            in_q[in_n].at = t + rnd(lo, hi) + (rand() % 3 ? 0 : rnd(35, 70));
+            in_q[in_n].at = t + rnd(lo, hi) + (rng() % 3 ? 0 : rnd(35, 70));
             if (in_n && in_q[in_n].at < in_q[in_n - 1].at)
                 in_q[in_n].at = in_q[in_n - 1].at;          /* TCP: in order */
             in_q[in_n].sent = t;
@@ -140,7 +154,7 @@ static double run(int replay, double lo, double hi, double *rate, double *drift)
         cli_theta += yaw(sent) * RATE * dt / 1000.0;
         t += dt;
     }
-    *rate = sum / ((RUN_MS - 1000) / 1000.0);
+    *rate = sum / ((RUN_MS + TAIL_MS - 1000) / 1000.0);
     *drift = fabs(srv_theta - cli_theta);
     return worst;
 }
