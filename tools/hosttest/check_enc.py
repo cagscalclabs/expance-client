@@ -23,6 +23,8 @@ EXPECT = [P.Hello(P.PROTO_MAJOR, P.PROTO_MINOR, "Kai"),
           P.PowerSet(P.System.SHIELDS, 4), P.Course(129, 127, 0xFF), P.Course(3, 250, 2),
           P.Trade(1, 12), P.Trade(1, -300), P.Target(0x1234, 1), P.Target(0, 0),
           P.SystemsOp(2, 3, 1, 2), P.SystemsOp(1, 0xFF, 0, 0), P.SystemsOp(2, 0xFF, 0, 1),
+          P.ActionMsg(P.Action.FIRE_AT_WILL), P.SystemsOp(4, 0, 1, 0), P.SystemsOp(5, 0, 0, 2),
+          P.SystemsOp(6, 0, 1, 8), P.SystemsOp(7, 2, 0, 0),
           P.AssetManifest([(0, 1), (7, 4), (0, 2)]), P.Asset(0, 20, 0, VALUE),
           P.Asset(0, P.MAX_ASSET_LEN, P.MAX_FRAME - 1 - P.ASSET_CHUNK_HDR, b"\x05\x06\xff"),
           P.Bye()]

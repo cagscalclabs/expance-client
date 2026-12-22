@@ -80,6 +80,32 @@ for t in range(600):
 sim.request_scan(pid)
 out.write(P.encode(sim.sector_msg(pid)))
 
+# fire at will at a hostile in the nose arc (STATUS flags2 0x02), then a
+# power failure (flags2 0x01) and the recovery
+s = sim.ships[pid]
+_v = sim.spawn_vex(s.sx, s.sy, tuple(a + 1500 * f for a, f in zip(s.pos, s.frame.fwd)))
+_v.vel, _v.ai_cd = (0.0, 0.0, 0.0), 10 ** 9
+s.target = _v.id
+s.capacitor = s.hull.stats.capacitor
+sim.action(pid, P.Action.FIRE_AT_WILL)
+for _ in range(4):
+    tick()
+_gens = [m for m in s.hull.modules if m.part in SH.GENERATORS]
+_hp = [m.hp for m in _gens]
+for m in _gens:                          # the reactors knocked out, the capacitor dry
+    m.hp = 0.0
+s.capacitor = 0.0
+for _ in range(3):
+    tick()
+assert s.blackout
+for m, hp in zip(_gens, _hp):
+    m.hp = hp
+s.capacitor = s.hull.stats.capacitor
+for _ in range(3):
+    tick()
+assert not s.blackout
+del sim.ships[_v.id]
+
 # dock and trade at the station: MARKET answers (refused in space, then buys)
 out.write(P.encode(sim.trade(pid, 1, 5)))
 s = sim.ships[pid]
@@ -101,6 +127,20 @@ for op, sec, slot, alloy in ((0, 0, 0, 0), (2, int(_sec), _slot, 1), (0, 0, 0, 0
                              (3, 0, 0, 0)):     # hull: durasteel refused, titanium frame, stop
     out.write(P.encode(sim.systems(pid, op, sec, slot, alloy)))
 out.write(P.encode(sim.systems(pid, 2, int(_sec), _slot, 1)))   # a build left running
+# [stat]: every part's PART, an upgrade, a launcher's rounds, a hardpoint queued
+for _ps, _pl, _p in s.design.parts():
+    out.write(P.encode(sim.systems(pid, 4, int(_ps), _pl)))
+_w0 = s.weapons[0]
+out.write(P.encode(sim.systems(pid, 5, _w0.section, _w0.slot, 1)))     # damage +1
+_ln = next((w for w in s.weapons if w.munition), None)
+if _ln is not None:
+    out.write(P.encode(sim.systems(pid, 6, _ln.section, _ln.slot, 2)))     # wrong family
+    out.write(P.encode(sim.systems(pid, 6, _ln.section, _ln.slot,
+                                   SH.munitions_for(_ln.tech.family)[-1])))
+s.cargo.update({SH.ItemId.HARDPOINT_KIT: 1, SH.ItemId.STEEL: 40})
+out.write(P.encode(sim.systems(pid, 7, 2, 0, 0)))
+out.write(P.encode(sim.systems(pid, 0, 0, 0, 0)))
+out.write(P.encode(sim.systems(pid, 4, 9, 0, 0)))                     # no such section
 sim.players[pid].fight = _fight
 tick()
 sim.action(pid, P.Action.SPEED_UP)          # undock

@@ -76,6 +76,7 @@ typedef enum {
     ST_POWER,
     ST_MARKET,
     ST_SYSTEMS,
+    ST_PART,
     ST_NOTICE,
     ST_POPUP,
     ST_QUIT,
@@ -800,6 +801,8 @@ static void go_map(void)
     send_scan();
 }
 
+static bool fire_masked;          /* set on entering flight: see update_play */
+
 static void update_play(uint32_t now)
 {
     if (input_pressed(6, kb_Clear)) {
@@ -821,8 +824,10 @@ static void update_play(uint32_t now)
     }
     if (input_pressed(1, kb_Mode))
         send_action(ACT_NEXT_WEAPON);
-    if (input_pressed(2, kb_Alpha))
+    if (input_pressed(3, kb_GraphVar))
         send_action(ACT_NEXT_TARGET);
+    if (input_pressed(2, kb_Alpha))
+        send_action(ACT_FIRE_AT_WILL);
     if (input_pressed(1, kb_Zoom))
         send_action(ACT_CAMERA);
     if (input_pressed(6, kb_Mul))
@@ -838,8 +843,17 @@ static void update_play(uint32_t now)
     else if (input_repeat(6, kb_Sub))
         send_action(ACT_SPEED_DOWN);
     {
+        uint16_t ctl = input_controls();
+        /* [2nd] still down from the screen we came from (a scan, a rebuild,
+         * a follow order) must not fire: only a fresh press does */
+        if (fire_masked) {
+            if (input_held(1, kb_2nd))
+                ctl &= (uint16_t)~CTL_FIRE;
+            else
+                fire_masked = false;
+        }
         PROBE_T0();
-        if (!session_tick(now, input_controls(), true, true))
+        if (!session_tick(now, ctl, true, true))
             return;
         PROBE_LAP(PR_NET);
     }
@@ -861,7 +875,8 @@ static uint16_t contact_id(uint8_t i)
 }
 
 /* Tactical: pick a ship; ALPHA locks it, ENTER locks it and intercepts,
- * 2nd locks it and follows it (the server refuses with sensors <= 50 %). */
+ * [X,T,theta,n] locks it and follows it, keeping it in the selected
+ * weapon's arc (the server refuses with sensors <= 50 %). */
 static void update_map_tactical(void)
 {
     static uint8_t idx[MAX_CONTACTS];
@@ -880,7 +895,7 @@ static void update_map_tactical(void)
         return;
     if (input_pressed(2, kb_Alpha))
         send_target(map.ship, 0);
-    follow = input_pressed(1, kb_2nd);
+    follow = input_pressed(3, kb_GraphVar);
     if (follow || input_pressed(6, kb_Enter)) {
         send_target(map.ship, follow ? TARGET_FOLLOW : TARGET_INTERCEPT);
         world.course_set = false;    /* a ship, not a body: the footer says so */
@@ -953,8 +968,8 @@ static void update_map(uint32_t now)
         map.gx = world.sx;
         map.gy = world.sy;
     }
-    if (input_pressed(1, kb_2nd) && !(map.mode == MAP_CHART && map.tactical))
-        send_scan();                 /* (on Tactical, [2nd] is follow) */
+    if (input_pressed(1, kb_2nd))
+        send_scan();
     if (input_pressed(1, kb_Del))
         send_action(ACT_CANCEL_COURSE);
     if (map.mode == MAP_CHART)
@@ -1033,8 +1048,12 @@ static void go_systems(void)
     send_systems(SYS_OP_QUERY, 0, 0, 0);
 }
 
+static void go_part(uint8_t section, uint8_t slot);
+
 /* Up/down pick a row (the hull, then each part); left/right the alloy to
- * rebuild it in; ENTER repairs, 2nd rebuilds, DEL stops the job. */
+ * rebuild it in; ENTER repairs, 2nd rebuilds, DEL stops the current job,
+ * STAT opens the part's stats, + fits a hardpoint kit to its section. Jobs
+ * queue on the server and run in the background. */
 static void update_systems(uint32_t now)
 {
     const msg_systems_t *sy = &world.systems;
@@ -1084,6 +1103,12 @@ static void update_systems(uint32_t now)
             send_systems(SYS_OP_BUILD, sec, slot, sys_alloy);
         else if (input_pressed(1, kb_Del) && sy->job)
             send_systems(SYS_OP_STOP, 0, 0, 0);
+        else if (input_pressed(6, kb_Add) && sec != SYS_HULL)
+            send_systems(SYS_OP_HARDPOINT, sec, 0, 0);
+        else if (input_pressed(4, kb_Stat) && sec != SYS_HULL) {
+            go_part(sec, slot);
+            return;
+        }
     }
     if ((uint32_t)(now - sys_polled) >= SYS_POLL_MS)
         send_systems(SYS_OP_QUERY, 0, 0, 0);
@@ -1091,6 +1116,59 @@ static void update_systems(uint32_t now)
         return;
     game_age_effects();
     render_systems(sys_sel, sys_alloy, now);
+}
+
+/* ---- [stat] on Systems: a part's stats, upgrades and rounds -------- */
+
+#define PART_POLL_MS 2000u
+
+static uint8_t part_sec, part_slot, part_sel;
+
+static void go_part(uint8_t section, uint8_t slot)
+{
+    state = ST_PART;
+    part_sec = section;
+    part_slot = slot;
+    part_sel = 0;
+    world.have_part = false;
+    send_systems(SYS_OP_PART, section, slot, 0);
+}
+
+/* Up/down pick an upgrade or a round; ENTER orders the upgrade (docked) or
+ * loads the round; STAT or CLEAR goes back to Systems. */
+static void update_part(uint32_t now)
+{
+    const msg_part_t *pt = &world.part;
+    if (input_pressed(6, kb_Clear) || input_pressed(4, kb_Stat)) {
+        go_systems();
+        return;
+    }
+    if (world.have_part && pt->part) {
+        uint8_t n = (uint8_t)(pt->nups + pt->nmuns);
+        if (part_sel >= n)
+            part_sel = n ? (uint8_t)(n - 1) : 0;
+        if (input_repeat(7, kb_Up) && part_sel > 0)
+            part_sel--;
+        if (input_repeat(7, kb_Down) && part_sel + 1 < n)
+            part_sel++;
+        if (input_pressed(6, kb_Enter) && n) {
+            if (part_sel < pt->nups)
+                send_systems(SYS_OP_UPGRADE, part_sec, part_slot, pt->ups[part_sel].stat);
+            else
+                send_systems(SYS_OP_LOAD, part_sec, part_slot,
+                             pt->muns[part_sel - pt->nups].item);
+        }
+    }
+    if ((uint32_t)(now - sys_polled) >= PART_POLL_MS)
+        send_systems(SYS_OP_PART, part_sec, part_slot, 0);
+    if (!session_tick(now, 0, true, false))
+        return;
+    if (world.st.flags & STF_DESTROYED) {
+        go_play();
+        return;
+    }
+    game_age_effects();
+    render_part(part_sel, now);
 }
 
 static void update_power(uint32_t now)
@@ -1206,11 +1284,13 @@ static void update_popup(uint32_t now)
 static bool in_session(app_state_t s)
 {
     return s == ST_SHIPYARD || s == ST_PLAY || s == ST_MAP || s == ST_POWER ||
-           s == ST_MARKET || s == ST_SYSTEMS;
+           s == ST_MARKET || s == ST_SYSTEMS || s == ST_PART;
 }
 
 int main(void)
 {
+    app_state_t last_state = ST_TITLE;
+
     render_init();
     assets_load();
     save_load();
@@ -1291,6 +1371,9 @@ int main(void)
         }
 #endif
         input_scan();
+        if (state == ST_PLAY && last_state != ST_PLAY)
+            fire_masked = true;      /* a key held over from another screen */
+        last_state = state;
         if (popup_pending && in_session(state)) {
             popup_pending = false;
             popup_back = state;
@@ -1307,6 +1390,7 @@ int main(void)
         case ST_POWER:     update_power(now); break;
         case ST_MARKET:    update_market(now); break;
         case ST_SYSTEMS:   update_systems(now); break;
+        case ST_PART:      update_part(now); break;
         case ST_NOTICE:    update_notice(); break;
         case ST_POPUP:     update_popup(now); break;
         default:           state = ST_QUIT; break;

@@ -1028,6 +1028,14 @@ static void draw_radar(int cx, int cy, uint8_t r)
 static const char *status_word(uint32_t now, uint8_t *color)
 {
     uint8_t f = world.st.flags;
+    if (world.st.flags2 & STF2_BLACKOUT) {
+        *color = (now & 256) ? C_RED : C_ORANGE;
+        return "NO POWER";
+    }
+    if (world.st.flags2 & STF2_SALVO) {
+        *color = (now & 256) ? C_YELLOW : C_ORANGE;
+        return "Fire at will";
+    }
     if (f & STF_BROWNOUT) {
         *color = (now & 256) ? C_RED : C_ORANGE;
         return "Low power";
@@ -1182,6 +1190,11 @@ static void draw_overlays(uint32_t now)
         text_center("SHIP LOST", 70, (now & 512) ? C_RED : C_ORANGE);
         gfx_SetTextScale(1, 1);
         text_center("Awaiting a new commission...", 96, C_GREY);
+    } else if (world.st.flags2 & STF2_BLACKOUT) {
+        gfx_SetTextScale(2, 2);
+        text_center("POWER FAILURE", 52, (now & 512) ? C_RED : C_ORANGE);
+        gfx_SetTextScale(1, 1);
+        text_center("Systems back at 25% charge - [trace] shed load", 72, C_GREY);
     } else if (world.st.flags & STF_BROWNOUT) {
         if (now & 512)
             text_center("Low power - [trace] to shed load", 44, C_ORANGE);
@@ -1235,8 +1248,11 @@ static uint32_t hud_signature(uint32_t now)
         if (world.st.sec[i].heat > 100)
             blink |= (now & 128) ? 1 : 2;           /* heat_color() */
     }
-    if (world.st.flags & (STF_BROWNOUT | STF_OVERHEAT))
+    HUD_MIX(world.st.flags2);
+    if ((world.st.flags & (STF_BROWNOUT | STF_OVERHEAT)) || world.st.flags2)
         blink |= (now & 256) ? 4 : 8;               /* status_word() */
+    if (world.st.flags2 & STF2_BLACKOUT)
+        blink |= (now & 512) ? 16 : 32;             /* POWER FAILURE */
     HUD_MIX(blink);
 #undef HUD_MIX
     return (uint32_t)(h & 0xFFFFFFu) | 1u;
@@ -2068,7 +2084,7 @@ static const char *contact_label(uint8_t kind)
 static void render_tactical_panel(const map_view_t *mv)
 {
     static const char *const keys[7] = {
-        "ENTER intercept", "2nd follow", "ALPHA lock", "<-/-> celestial", "+/- zoom",
+        "ENTER intercept", "XT0n follow", "ALPHA lock", "<-/-> celestial", "+/- zoom",
         "DEL no course", "GRAPH back",
     };
     static uint8_t idx[MAX_CONTACTS];
@@ -2361,7 +2377,9 @@ void render_power(uint8_t sel, uint32_t now)
     p[3] = '\0';
     text(buf, 212, 42, C_GREY);
 
-    if (world.st.flags & STF_BROWNOUT)
+    if (world.st.flags2 & STF2_BLACKOUT)
+        text_center("POWER FAILURE: back at 25% charge", 56, (now & 512) ? C_RED : C_ORANGE);
+    else if (world.st.flags & STF_BROWNOUT)
         text_center("Low power: lower some levels", 56, (now & 512) ? C_RED : C_ORANGE);
     else if (pw->demand > pw->gen)
         text_center("Running on stored energy", 56, C_YELLOW);
@@ -2426,8 +2444,17 @@ static char *fmt_mass(char *p, uint32_t kg)
     return p + 2;
 }
 
+#define MK_ROWS 10
+#define MK_Y    46
+#define MK_H    12
+
+static const char *const mcat_names[MCAT_COUNT] = {
+    "", "Ship materials", "Ship modules", "Ammunition", "Upgrades", "Services",
+};
+
 void render_market(uint8_t sel, uint32_t now)
 {
+    uint8_t mk_first, mk_lines;
     const msg_market_t *mk = &world.market;
     char buf[44];
     char *p;
@@ -2472,18 +2499,51 @@ void render_market(uint8_t sel, uint32_t now)
                                     : (mk->cargo_kg * 100u) / mk->hold_kg), C_YELLOW);
     }
 
-    text("Item", 4, 38, C_DIM);
-    text("Each", 148, 38, C_DIM);
-    text("Price", 212, 38, C_DIM);
-    text("Held", 316 - (int)gfx_GetStringWidth("Held"), 38, C_DIM);
-    for (i = 0; i < mk->count; i++) {
-        const market_item_t *it = &mk->items[i];
-        y = 52 + i * 14;
+    text("Item", 4, 34, C_DIM);
+    text("Each", 148, 34, C_DIM);
+    text("Price", 212, 34, C_DIM);
+    text("Held", 316 - (int)gfx_GetStringWidth("Held"), 34, C_DIM);
+    /* lines: a heading where the category changes, then its rows; scrolled
+     * to keep the selection in view */
+    {
+        uint8_t line = 0, sel_line = 0, prev = 0xFF;
+        for (i = 0; i < mk->count; i++) {
+            if (mk->items[i].cat != prev && mk->items[i].cat)
+                line++;
+            prev = mk->items[i].cat;
+            if (i == sel)
+                sel_line = line;
+            line++;
+        }
+        mk_lines = line;
+        mk_first = sel_line >= MK_ROWS ? (uint8_t)(sel_line - MK_ROWS + 1) : 0;
+    }
+    {
+        uint8_t line = 0, prev = 0xFF;
+        for (i = 0; i < mk->count; i++) {
+            const market_item_t *it = &mk->items[i];
+            if (it->cat != prev && it->cat) {
+                if (line >= mk_first && line < mk_first + MK_ROWS) {
+                    y = MK_Y + (line - mk_first) * MK_H;
+                    text(mcat_names[it->cat], 4, y, C_CYAN);
+                    gfx_SetColor(C_DKCYAN);
+                    gfx_HorizLine(8 + (int)gfx_GetStringWidth(mcat_names[it->cat]), y + 3,
+                                  308 - (int)gfx_GetStringWidth(mcat_names[it->cat]));
+                }
+                line++;
+            }
+            prev = it->cat;
+            if (line < mk_first || line >= mk_first + MK_ROWS) {
+                line++;
+                continue;
+            }
+            y = MK_Y + (line - mk_first) * MK_H;
+            line++;
         if (i == sel) {
             gfx_SetColor(C_DKBLUE);
-            gfx_FillRectangle(1, y - 3, 318, 14);
+            gfx_FillRectangle(1, y - 2, 318, MK_H);
             gfx_SetColor(C_CYAN);
-            gfx_Rectangle(1, y - 3, 318, 14);
+            gfx_Rectangle(1, y - 2, 318, MK_H);
         }
         text(it->name, 4, y, i == sel ? C_WHITE : C_GREY);
         if (it->item == MARKET_PRACTICE) {
@@ -2501,14 +2561,19 @@ void render_market(uint8_t sel, uint32_t now)
         p = fmt_u32(buf, it->have);
         *p = '\0';
         text(buf, 316 - (int)gfx_GetStringWidth(buf), y, it->have ? C_WHITE : C_DIM);
+        }
     }
+    if (mk_first > 0)
+        text("^", 160, MK_Y - 9, C_DIM);
+    if (mk_first + MK_ROWS < mk_lines)
+        text("v", 160, MK_Y + MK_ROWS * MK_H - 3, C_DIM);
     if (!mk->count)
-        text("Nothing for sale here.", 4, 52, C_DIM);
+        text("Nothing for sale here.", 4, MK_Y, C_DIM);
 
     /* the selected item: what you can still buy, and the buy-back price */
     if (sel < mk->count) {
         const market_item_t *it = &mk->items[sel];
-        y = 60 + mk->count * 14;
+        y = MK_Y + MK_ROWS * MK_H + 6;
         if (it->item == MARKET_PRACTICE) {   /* a sparring drone, not goods */
             text(it->have ? "Booked: launches 3 km out. LEFT: cancel"
                           : "A drone to spar with. RIGHT books it.", 4, y, C_GREY);
@@ -2517,6 +2582,13 @@ void render_market(uint8_t sel, uint32_t now)
             text(it->max_buy ? "Fitted into a free slot now."
                              : "Needs a free slot and the credits.", 4, y,
                  it->max_buy ? C_GREY : C_DIM);
+        } else if (it->cat == MCAT_UPGRADES) {        /* a hardpoint kit */
+            p = buf;
+            memcpy(p, "Buy up to ", 10);
+            p = fmt_u32(p + 10, it->max_buy);
+            memcpy(p, ". Fit: Systems [+]", 18);
+            p[18] = '\0';
+            text(buf, 4, y, it->max_buy ? C_GREY : C_DIM);
         } else {
             p = buf;
             memcpy(p, "You can buy ", 12);
@@ -2535,7 +2607,7 @@ void render_market(uint8_t sel, uint32_t now)
         }
     }
     if (mk->text[0])
-        text_center(mk->text, 180, mk->text[0] == 'B' || mk->text[0] == 'S' ||
+        text_center(mk->text, 192, mk->text[0] == 'B' || mk->text[0] == 'S' ||
                                    mk->text[0] == 'F' || mk->text[0] == 'R' ||
                                    mk->text[0] == 'P'
                                        ? C_GREEN : C_ORANGE);
@@ -2641,16 +2713,27 @@ void render_systems(uint8_t sel, uint8_t alloy, uint32_t now)
         for (i = 0; i < sy->count; i++)
             if (sy->rows[i].section == sy->job_section && sy->rows[i].slot == sy->job_slot)
                 part = sy->rows[i].part;
-        if (sy->job == SYS_JOB_REPAIR) {
-            memcpy(p, "Repairing ", 10);
-            p += 10;
+        if (sy->job == SYS_JOB_HARDPOINT) {
+            const char *s = sy->job_section < NSECT ? section_short[sy->job_section] : "?";
+            size_t k = strlen(s);
+            memcpy(p, "Fitting ", 8);
+            memcpy(p + 8, s, k);
+            p += 8 + k;
+            memcpy(p, " slot", 5);
+            p += 5;
         } else {
-            memcpy(p, "Rebuilding ", 11);
-            p += 11;
+            static const char *const verbs[] = {"Repairing ", "Rebuilding ", "Upgrading "};
+            const char *v = verbs[sy->job == SYS_JOB_UPGRADE ? 2 : sy->job == SYS_JOB_BUILD];
+            size_t k = strlen(v);
+            memcpy(p, v, k);
+            p = sys_what(p + k, sy->job_section, part);
         }
-        p = sys_what(p, sy->job_section, part);
         memcpy(p, ": ", 2);
         p = fmt_secs(p + 2, sy->job_left);
+        if (sy->queued) {
+            memcpy(p, " +", 2);
+            p = fmt_u32(p + 2, sy->queued);
+        }
     }
     *p = '\0';
     text(buf, 4, 31, sy->job ? C_YELLOW : C_DIM);
@@ -2726,10 +2809,172 @@ void render_systems(uint8_t sel, uint8_t alloy, uint32_t now)
     if (world.sys_note[0] && (uint32_t)(now - world.sys_note_ms) < SYS_NOTE_MS)
         text_center(world.sys_note, y + 11, C_ORANGE);
 
-    text("UP/DOWN part   LEFT/RIGHT rebuild alloy", 4, 204, C_DIM);
-    text("ENTER repair  2nd rebuild  DEL stop job", 4, 214, C_DIM);
+    if (sy->kits && sel <= sy->count &&
+        !(world.sys_note[0] && (uint32_t)(now - world.sys_note_ms) < SYS_NOTE_MS)) {
+        /* a hardpoint kit in the hold: + adds a slot to the row's section */
+        uint8_t sec = sel ? sy->rows[sel - 1].section : SYS_HULL;
+        p = buf;
+        if (sec < NSECT && (sy->slot_mask & (1u << sec))) {
+            memcpy(p, "+ new slot: kit + ", 18);
+            p = fmt_u32(p + 18, sy->slot_plates);
+            memcpy(p, " plates", 7);
+            p += 7;
+        } else {
+            memcpy(p, "Hardpoint kits: ", 16);
+            p = fmt_u32(p + 16, sy->kits);
+        }
+        *p = '\0';
+        text(buf, 4, y + 11, C_GREY);
+    }
+    text("ENTER repair  2nd rebuild  DEL stop job", 4, 204, C_DIM);
+    text("<> alloy   STAT part stats   + slot", 4, 214, C_DIM);
     text(world.st.flags & STF_DOCKED ? "WINDOW refit ship   CLEAR back"
                                      : "WINDOW/CLEAR back", 4, 224, C_DIM);
+    frame_end();
+}
+
+/* ---- [stat] on Systems: one part's stats, upgrades and rounds ----- */
+
+#define PT_LINE_Y   46
+#define PT_LINE_H   10
+#define PT_UP_X     200
+
+static char *fmt_pct(char *p, uint8_t v)
+{
+    p = fmt_u32(p, v);
+    *p++ = '%';
+    return p;
+}
+
+void render_part(uint8_t sel, uint32_t now)
+{
+    const msg_part_t *pt = &world.part;
+    char buf[48];
+    char *p;
+    uint8_t i, nl;
+    int y;
+    bool docked = (world.st.flags & STF_DOCKED) != 0;
+
+    frame_begin();
+    if (!world.have_part) {
+        text("PART", 4, 3, C_CYAN);
+        gfx_SetColor(C_DKCYAN);
+        gfx_HorizLine(0, 13, 320);
+        text_center("Reading the part...", 100, C_GREY);
+        frame_end();
+        return;
+    }
+    p = sys_what(buf, pt->part ? pt->section : SYS_HULL, pt->part);
+    *p = '\0';
+    text(pt->part ? buf : "PART", 4, 3, C_CYAN);
+    if (pt->part)
+        text(alloy_names[pt->alloy], 316 - (int)gfx_GetStringWidth(alloy_names[pt->alloy]), 3,
+             alloy_colors[pt->alloy]);
+    gfx_SetColor(C_DKCYAN);
+    gfx_HorizLine(0, 13, 320);
+    if (!pt->part) {
+        text_center(pt->text[0] ? pt->text : "No part there.", 100, C_ORANGE);
+        text("STAT/CLEAR back", 4, 224, C_DIM);
+        frame_end();
+        return;
+    }
+
+    /* condition: health, hit points, what each kind of damage does to it */
+    p = buf;
+    memcpy(p, "Health ", 7);
+    p = fmt_pct(p + 7, pt->health);
+    if (pt->max_hp) {
+        memcpy(p, "   HP ", 6);
+        p = fmt_u32(p + 6, pt->hp);
+        *p++ = '/';
+        p = fmt_u32(p, pt->max_hp);
+    }
+    *p = '\0';
+    text(buf, 4, 18, supply_color(pt->health));
+    bar(236, 18, 80, pt->health, supply_color(pt->health));
+    p = buf;
+    memcpy(p, "Takes: heat ", 12);           /* % of each kind that reaches it */
+    p = fmt_pct(p + 12, pt->resist[0]);
+    memcpy(p, " kin ", 5);
+    p = fmt_pct(p + 5, pt->resist[1]);
+    memcpy(p, " expl ", 6);
+    p = fmt_pct(p + 6, pt->resist[2]);
+    *p = '\0';
+    text(buf, 4, 30, C_GREY);
+
+    /* its numbers, down the left */
+    nl = pt->nlines;
+    if (nl > (pt->nmuns ? 10 : PART_LINES_MAX))
+        nl = pt->nmuns ? 10 : PART_LINES_MAX;
+    for (i = 0; i < nl; i++) {
+        y = PT_LINE_Y + i * PT_LINE_H;
+        text(pt->lines[i].label, 4, y, C_DIM);
+        text(pt->lines[i].value, 84, y, C_WHITE);
+    }
+
+    /* upgrades, on the right: name and level, then the next level's price */
+    if (pt->nups) {
+        text(docked ? "UPGRADES" : "UPGRADES (dock)", PT_UP_X, PT_LINE_Y - 2, C_DIM);
+        for (i = 0; i < pt->nups; i++) {
+            const part_up_t *u = &pt->ups[i];
+            bool top = u->level >= u->max_level;
+            y = PT_LINE_Y + 10 + i * 22;
+            if (i == sel) {
+                gfx_SetColor(C_DKBLUE);
+                gfx_FillRectangle(PT_UP_X - 3, y - 2, 121, 21);
+                gfx_SetColor(C_CYAN);
+                gfx_Rectangle(PT_UP_X - 3, y - 2, 121, 21);
+            }
+            text(u->name, PT_UP_X, y, i == sel ? C_WHITE : C_GREY);
+            p = fmt_u32(buf, u->level);
+            *p++ = '/';
+            p = fmt_u32(p, u->max_level);
+            *p = '\0';
+            text(buf, 316 - (int)gfx_GetStringWidth(buf), y, top ? C_GREEN : C_GREY);
+            if (top) {
+                text("top level", PT_UP_X, y + 10, C_DIM);
+            } else {
+                p = fmt_u32(buf, u->cost);
+                memcpy(p, " cr  ", 5);
+                p = fmt_secs(p + 5, u->seconds);
+                *p = '\0';
+                text(buf, PT_UP_X, y + 10,
+                     docked && world.credits >= u->cost ? C_YELLOW : C_DIM);
+            }
+        }
+    }
+
+    /* the rounds a launcher can load, under its numbers */
+    if (pt->nmuns) {
+        y = PT_LINE_Y + nl * PT_LINE_H + 4;
+        text("ROUNDS", 4, y, C_DIM);
+        for (i = 0; i < pt->nmuns; i++) {
+            const part_mun_t *m = &pt->muns[i];
+            bool on = m->item == pt->munition;
+            uint8_t k = (uint8_t)(pt->nups + i);
+            int yy = y + 10 + i * PT_LINE_H;
+            if (k == sel) {
+                gfx_SetColor(C_DKBLUE);
+                gfx_FillRectangle(1, yy - 2, 190, PT_LINE_H);
+                gfx_SetColor(C_CYAN);
+                gfx_Rectangle(1, yy - 2, 190, PT_LINE_H);
+            }
+            text(on ? ">" : " ", 4, yy, C_GREEN);
+            text(m->name, 14, yy, on ? C_WHITE : C_GREY);
+            p = fmt_u32(buf, m->have);
+            *p = '\0';
+            text(buf, 188 - (int)gfx_GetStringWidth(buf), yy, m->have ? C_GREY : C_DIM);
+        }
+    }
+
+    if (pt->text[0])
+        text_center(pt->text, 194, pt->text[0] == 'U' || pt->text[0] == 'L' ||
+                                   pt->text[0] == 'Q' ? C_GREEN : C_ORANGE);
+    if (pt->nups || pt->nmuns)
+        text(pt->nmuns ? "UP/DOWN pick   ENTER upgrade / load"
+                       : "UP/DOWN pick   ENTER upgrade", 4, 214, C_DIM);
+    text("STAT/CLEAR back", 4, 224, C_DIM);
+    (void)now;
     frame_end();
 }
 

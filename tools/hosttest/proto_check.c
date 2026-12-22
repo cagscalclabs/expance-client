@@ -66,6 +66,11 @@ static int encode_all(void)
     fwrite(out, 1, proto_enc_systems_op(out, SYS_OP_BUILD, 3, 1, ALLOY_DURASTEEL), stdout);
     fwrite(out, 1, proto_enc_systems_op(out, SYS_OP_REPAIR, SYS_HULL, 0, 0), stdout);
     fwrite(out, 1, proto_enc_systems_op(out, SYS_OP_BUILD, SYS_HULL, 0, ALLOY_TITANIUM), stdout);
+    fwrite(out, 1, proto_enc_action(out, ACT_FIRE_AT_WILL), stdout);
+    fwrite(out, 1, proto_enc_systems_op(out, SYS_OP_PART, SEC_FORE, 1, 0), stdout);
+    fwrite(out, 1, proto_enc_systems_op(out, SYS_OP_UPGRADE, SEC_FORE, 0, 2), stdout);
+    fwrite(out, 1, proto_enc_systems_op(out, SYS_OP_LOAD, SEC_FORE, 1, 8), stdout);
+    fwrite(out, 1, proto_enc_systems_op(out, SYS_OP_HARDPOINT, SEC_PORT, 0, 0), stdout);
     fwrite(out, 1, proto_enc_manifest(out, manifest, 3), stdout);
     n = proto_enc_asset_header(out, TAG_SHIP, sizeof model, 0, sizeof model);
     fwrite(out, 1, n, stdout);
@@ -84,6 +89,8 @@ int main(int argc, char **argv)
     static proto_msg_t m;
     unsigned long n = 0, bad = 0, sprites = 0, unloaded = 0, refs = 0, dangling = 0;
     unsigned long palettes = 0, notices = 0, markets = 0, tokens = 0, systems = 0;
+    unsigned long parts = 0, parts_frames = 0, blackouts = 0, salvos = 0;
+    unsigned parts_seen = 0;
     if (argc > 1 && strcmp(argv[1], "--enc") == 0)
         return encode_all();
     if (!sprites_open()) { printf("sprite pool AppVar not created\n"); return 2; }
@@ -122,20 +129,67 @@ int main(int argc, char **argv)
                 }
                 printf("\n");
             }
+        } else if (m.type == MSG_PARTS) {
+            /* the catalog in frames: in order, complete at total */
+            const msg_list_t *l = &m.u.list;
+            static part_t tmp[MAX_PARTS];
+            if (l->first == 0)
+                parts_seen = 0;
+            if (l->first != parts_seen || !l->count) {
+                printf("PARTS frame out of order (first %u, seen %u)\n", l->first, parts_seen);
+                return 1;
+            }
+            if (proto_read_parts(l, tmp, MAX_PARTS) != l->count) {
+                printf("PARTS: a row did not decode\n");
+                return 1;
+            }
+            parts_seen += l->count;
+            parts_frames++;
+            if (parts_seen == l->total)
+                printf("PARTS: %u parts in %lu frame(s)\n", parts_seen, parts_frames);
+        } else if (m.type == MSG_STATUS) {
+            blackouts += (m.u.status.flags2 & STF2_BLACKOUT) != 0;
+            salvos += (m.u.status.flags2 & STF2_SALVO) != 0;
+        } else if (m.type == MSG_PART) {
+            const msg_part_t *pt = &m.u.part;
+            uint8_t i;
+            parts++;
+            printf("PART %u/%u part %u alloy %u: %u%% hp %u/%u takes %u/%u/%u%%, %u line(s), "
+                   "%u upgrade(s), round %u of %u, \"%s\"\n",
+                   pt->section, pt->slot, pt->part, pt->alloy, pt->health, pt->hp, pt->max_hp,
+                   pt->resist[0], pt->resist[1], pt->resist[2], pt->nlines, pt->nups,
+                   pt->munition, pt->nmuns, pt->text);
+            for (i = 0; i < pt->nups; i++)
+                if (pt->ups[i].level > pt->ups[i].max_level) {
+                    printf("PART: upgrade level past its top\n");
+                    return 1;
+                }
         } else if (m.type == MSG_MARKET) {
-            if (!markets++ || m.u.market.station != STATION_NONE)
+            if (!markets++ || m.u.market.station != STATION_NONE) {
+                uint8_t i, prev = 0;
                 printf("MARKET station %u: %u item(s), hold %lu/%lu kg, \"%s\"\n",
                        m.u.market.station, m.u.market.count,
                        (unsigned long)m.u.market.cargo_kg, (unsigned long)m.u.market.hold_kg,
                        m.u.market.text);
+                for (i = 0; i < m.u.market.count; i++) {
+                    if (m.u.market.items[i].cat < prev) {
+                        printf("MARKET: rows not sorted by category\n");
+                        return 1;
+                    }
+                    prev = m.u.market.items[i].cat;
+                }
+            }
         } else if (m.type == MSG_SYSTEMS) {
             systems++;
             printf("SYSTEMS flags 0x%02x: %u row(s), plates %u/%u/%u, hull alloy %u "
-                   "(rebuild %u plates, %u s), job %u/0x%02x (%u s), \"%s\"\n",
+                   "(rebuild %u plates, %u s), job %u/0x%02x (%u s) +%u queued, "
+                   "kits %u (%u plates, mask 0x%02x), \"%s\"\n",
                    m.u.systems.flags, m.u.systems.count, m.u.systems.plates[0],
                    m.u.systems.plates[1], m.u.systems.plates[2], m.u.systems.hull_alloy,
                    m.u.systems.hull_plates, m.u.systems.hull_build_s, m.u.systems.job,
-                   m.u.systems.job_section, m.u.systems.job_left, m.u.systems.text);
+                   m.u.systems.job_section, m.u.systems.job_left, m.u.systems.queued,
+                   m.u.systems.kits, m.u.systems.slot_plates, m.u.systems.slot_mask,
+                   m.u.systems.text);
         } else if (m.type == MSG_PALETTE) {
             palettes++;
         } else if (m.type == MSG_TOKENS) {
@@ -173,7 +227,9 @@ int main(int argc, char **argv)
         }
     }
     printf("%lu frames, %lu not OK; %lu sprites (%lu rejected), %lu sprite ops "
-           "(%lu unloaded), %lu blits, %lu palettes, %lu notices\n", n, bad, sprites,
-           unloaded, refs, dangling, blits, palettes, notices);
-    return bad || unloaded || dangling || !palettes || !markets || !tokens || !systems ? 1 : 0;
+           "(%lu unloaded), %lu blits, %lu palettes, %lu notices; STATUS: %lu blacked out, "
+           "%lu firing at will\n", n, bad, sprites, unloaded, refs, dangling, blits, palettes,
+           notices, blackouts, salvos);
+    return bad || unloaded || dangling || !palettes || !markets || !tokens || !systems ||
+           !parts || !parts_frames || !blackouts || !salvos ? 1 : 0;
 }

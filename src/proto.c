@@ -228,6 +228,7 @@ static proto_result_t dec_status(reader_t *r, msg_status_t *m)
     m->target_range = rd_u32(r);
     m->target_hull = clamp100(rd_u8(r));
     m->credits = rd_u32(r);
+    m->flags2 = rd_u8(r);
     if (r->bad)
         return PROTO_MALFORMED;
     if (m->weapon_sel != 0xFF && m->weapon_sel >= m->nweapons)
@@ -329,10 +330,15 @@ static proto_result_t dec_list(reader_t *r, uint8_t type, msg_list_t *m)
 {
     uint8_t i;
     m->credits = 0;
+    m->total = m->first = 0;
     if (type == MSG_FRAMES)
         m->credits = rd_u32(r);
+    if (type == MSG_PARTS) {          /* one frame of the catalog: first.. of total */
+        m->total = rd_u8(r);
+        m->first = rd_u8(r);
+    }
     m->count = rd_u8(r);
-    if (r->bad)
+    if (r->bad || (type == MSG_PARTS && (unsigned)m->first + m->count > m->total))
         return PROTO_MALFORMED;
     m->p = r->p;
     for (i = 0; i < m->count && !r->bad; i++) {
@@ -406,8 +412,11 @@ static proto_result_t dec_market(reader_t *r, msg_market_t *m)
         it->sell = rd_u16(r);
         it->have = rd_u16(r);
         it->max_buy = rd_u16(r);
+        it->cat = rd_u8(r);
         if (r->bad)
             return PROTO_MALFORMED;
+        if (it->cat >= MCAT_COUNT)
+            it->cat = 0;              /* unknown: shown without a heading */
         if (it != &tmp && ((it->mass_kg && it->price) || it->item == MARKET_PRACTICE))
             m->count++;           /* a massless or free item is not trusted (bar practice) */
     }
@@ -430,6 +439,10 @@ static proto_result_t dec_systems(reader_t *r, msg_systems_t *m)
     m->hull_alloy = rd_u8(r);
     m->hull_plates = rd_u16(r);
     m->hull_build_s = rd_u16(r);
+    m->queued = rd_u8(r);
+    m->kits = rd_u16(r);
+    m->slot_plates = rd_u16(r);
+    m->slot_mask = (uint8_t)(rd_u8(r) & ((1u << NSECT) - 1u));
     n = rd_u8(r);
     if (r->bad || n > SYSTEMS_MAX || m->hull > 100 || m->hull_alloy >= ALLOY_COUNT)
         return PROTO_MALFORMED;
@@ -450,6 +463,67 @@ static proto_result_t dec_systems(reader_t *r, msg_systems_t *m)
     }
     rd_str(r, m->text, SYSTEMS_TEXT_MAX);
     return r->bad ? PROTO_MALFORMED : PROTO_OK;
+}
+
+static proto_result_t dec_part(reader_t *r, msg_part_t *m)
+{
+    uint8_t i, n;
+    m->section = rd_u8(r);
+    m->slot = rd_u8(r);
+    m->part = rd_u8(r);
+    m->alloy = rd_u8(r);
+    m->health = clamp100(rd_u8(r));
+    m->hp = rd_u16(r);
+    m->max_hp = rd_u16(r);
+    for (i = 0; i < 3; i++)
+        m->resist[i] = rd_u8(r);
+    n = rd_u8(r);
+    if (r->bad || n > PART_LINES_MAX)
+        return PROTO_MALFORMED;
+    m->nlines = n;
+    for (i = 0; i < n; i++) {
+        rd_str(r, m->lines[i].label, PART_LABEL_MAX);
+        rd_str(r, m->lines[i].value, PART_VALUE_MAX);
+    }
+    n = rd_u8(r);
+    if (r->bad || n > PART_UPS_MAX)
+        return PROTO_MALFORMED;
+    m->nups = 0;
+    for (i = 0; i < n; i++) {
+        part_up_t *u = &m->ups[m->nups];
+        u->stat = rd_u8(r);
+        rd_str(r, u->name, PART_LABEL_MAX);
+        u->level = rd_u8(r);
+        u->max_level = rd_u8(r);
+        u->cost = rd_u32(r);
+        u->seconds = rd_u16(r);
+        if (r->bad)
+            return PROTO_MALFORMED;
+        if (u->stat && u->max_level && u->max_level <= STAT_LEVEL_MAX &&
+            u->level <= u->max_level)
+            m->nups++;                /* out-of-range rows are dropped */
+    }
+    m->munition = rd_u8(r);
+    n = rd_u8(r);
+    if (r->bad || n > PART_MUNS_MAX)
+        return PROTO_MALFORMED;
+    m->nmuns = 0;
+    for (i = 0; i < n; i++) {
+        part_mun_t *x = &m->muns[m->nmuns];
+        x->item = rd_u8(r);
+        rd_str(r, x->name, PART_NAME_MAX);
+        x->have = rd_u16(r);
+        if (r->bad)
+            return PROTO_MALFORMED;
+        if (x->item)
+            m->nmuns++;
+    }
+    rd_str(r, m->text, SYSTEMS_TEXT_MAX);
+    if (r->bad)
+        return PROTO_MALFORMED;
+    if (m->section >= NSECT || m->alloy >= ALLOY_COUNT)
+        m->part = 0;                  /* nothing to show but the text */
+    return PROTO_OK;
 }
 
 proto_result_t proto_decode(uint8_t type, const uint8_t *payload,
@@ -572,6 +646,8 @@ proto_result_t proto_decode(uint8_t type, const uint8_t *payload,
         return dec_market(&r, &out->u.market);
     case MSG_SYSTEMS:
         return dec_systems(&r, &out->u.systems);
+    case MSG_PART:
+        return dec_part(&r, &out->u.part);
     case MSG_ASSET_RESULT:
         out->u.asset.tag = rd_u8(&r);
         out->u.asset.ok = rd_u8(&r);

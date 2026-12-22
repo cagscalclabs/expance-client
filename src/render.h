@@ -69,6 +69,8 @@ void render_power(uint8_t sel, uint32_t now);
 void render_market(uint8_t sel, uint32_t now);
 /* [window] Systems: row 0 the hull, row i the part systems.rows[i - 1]. */
 void render_systems(uint8_t sel, uint8_t alloy, uint32_t now);
+/* [stat] on Systems: world.part; sel picks an upgrade (0..nups-1) or a round. */
+void render_part(uint8_t sel, uint32_t now);
 
 /* Ship design screen (state in shipyard.h). */
 void render_shipyard(uint32_t now);

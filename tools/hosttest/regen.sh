@@ -9,7 +9,10 @@ set -e
 [ -n "${1:-}" ] || { echo "usage: regen.sh <expance-server checkout>" >&2; exit 2; }
 EXPANCE_SERVER_DIR=$(cd "$1" && pwd); export EXPANCE_SERVER_DIR
 cd "$(dirname "$0")"
-for t in 0 1 2 3; do python3 gen_stream.py $t | gzip -9n > fixtures/stream$t.bin.gz; done
+for t in 0 1 2 3; do       # (through a file: a pipe would hide a failed generator)
+    python3 gen_stream.py $t > /tmp/expance_gen_stream.bin
+    gzip -9n < /tmp/expance_gen_stream.bin > fixtures/stream$t.bin.gz
+done
 python3 check_enc.py --write
 python3 gen_blit_vectors.py
 ls -l fixtures blit_vectors.h

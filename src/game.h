@@ -57,7 +57,8 @@ typedef struct {
     template_t templates[MAX_TEMPLATES];
     design_t   saved;
     bool       has_saved;
-    uint8_t    catalog_have;      /* bit0 parts, bit1 frames, bit2 templates */
+    uint8_t    catalog_have;      /* bit0 parts (all frames in), bit1 frames, bit2 templates */
+    uint8_t    parts_seen;        /* PARTS entries received so far (wire count) */
     msg_design_result_t result;   /* last DESIGN_RESULT */
     bool       have_result;
 
@@ -75,6 +76,8 @@ typedef struct {
     bool     have_market;
     msg_systems_t systems;        /* last SYSTEMS (alloys, health, workshop job) */
     bool     have_systems;
+    msg_part_t part;              /* last PART (one part's stats) */
+    bool     have_part;
     char     sys_note[SYSTEMS_TEXT_MAX + 1];   /* last non-empty SYSTEMS text */
     uint32_t sys_note_ms;
 

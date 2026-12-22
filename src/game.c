@@ -513,10 +513,25 @@ void game_apply(const proto_msg_t *m, uint32_t now)
         if (world.motd[0])
             game_log(CHAN_SYSTEM, world.motd);
         break;
-    case MSG_PARTS:
-        world.nparts = proto_read_parts(&m->u.list, world.parts, MAX_PARTS);
-        world.catalog_have |= 1;
+    case MSG_PARTS: {
+        /* the catalog may span several frames, in order (first counts up
+         * from 0); it is in once first + count reaches total */
+        const msg_list_t *l = &m->u.list;
+        if (l->first == 0) {
+            world.nparts = 0;
+            world.parts_seen = 0;
+            world.catalog_have &= (uint8_t)~1u;
+        }
+        if (l->first != world.parts_seen)
+            break;                       /* out of order: wait for a restart */
+        world.nparts = (uint8_t)(world.nparts +
+                                 proto_read_parts(l, world.parts + world.nparts,
+                                                  (uint8_t)(MAX_PARTS - world.nparts)));
+        world.parts_seen = (uint8_t)(l->first + l->count);
+        if (world.parts_seen >= l->total)
+            world.catalog_have |= 1;
         break;
+    }
     case MSG_FRAMES:
         world.credits = m->u.list.credits;
         world.nframes = proto_read_frames(&m->u.list, world.frames, MAX_FRAMES);
@@ -554,6 +569,10 @@ void game_apply(const proto_msg_t *m, uint32_t now)
             strcpy(world.sys_note, m->u.systems.text);
             world.sys_note_ms = now;
         }
+        break;
+    case MSG_PART:
+        world.part = m->u.part;
+        world.have_part = true;
         break;
     case MSG_MARKET:
         world.market = m->u.market;

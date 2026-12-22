@@ -1,5 +1,5 @@
 /*
- * ExpanCE wire protocol 1.3 -- constants, encoders and decoders.
+ * ExpanCE wire protocol -- constants, encoders and decoders.
  *
  * Mirrors PROTOCOL.md exactly (that file is authoritative). Everything is
  * little-endian and parsed byte by byte; no struct is ever overlaid on a
@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        12
+#define PROTO_MINOR        13
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -86,6 +86,7 @@
 #define ACT_WARP           7
 #define ACT_CANCEL_COURSE  8
 #define ACT_DOCK_ORBIT     9   /* [y=]: dock at a station / orbit a planet / leave orbit */
+#define ACT_FIRE_AT_WILL   10  /* [alpha]: every weapon bearing on the lock empties at it */
 
 /* POWER_SET / POWER systems */
 #define SYS_ENGINES        0
@@ -124,6 +125,7 @@
 #define MSG_ASSET_RESULT   0xA4
 #define MSG_MARKET         0xA5
 #define MSG_SYSTEMS        0xA6
+#define MSG_PART           0xA7
 
 /* REJECT reasons */
 #define REJECT_BAD_VERSION 1
@@ -161,6 +163,10 @@
 #define STF_BROWNOUT       0x20
 #define STF_ORBIT          0x40
 #define STF_DESTROYED      0x80
+
+/* STATUS flags2 */
+#define STF2_BLACKOUT      0x01   /* power failure: everything down until 25 % */
+#define STF2_SALVO         0x02   /* fire at will under way */
 
 #define SHIELDS_NONE       255
 
@@ -342,6 +348,7 @@ typedef struct {
     uint32_t       target_range;   /* m */
     uint8_t        target_hull;
     uint32_t       credits;
+    uint8_t        flags2;         /* STF2_* */
 } msg_status_t;
 
 typedef struct {
@@ -402,6 +409,7 @@ typedef struct {
     const uint8_t *p;         /* validated payload (starts after count) */
     uint16_t       len;
     uint32_t       credits;   /* FRAMES only */
+    uint8_t        total, first;   /* PARTS only: entries first.. of total */
 } msg_list_t;
 
 typedef struct {
@@ -425,8 +433,8 @@ typedef struct {
 } msg_asset_result_t;
 
 /* MARKET: the docked station's supplies (the client keeps MARKET_MAX). */
-#define MARKET_MAX       8
-#define MARKET_WIRE_MAX  16
+#define MARKET_MAX       24
+#define MARKET_WIRE_MAX  24
 #define MARKET_TEXT_MAX  60
 #define STATION_NONE     0xFF
 
@@ -434,7 +442,14 @@ typedef struct {
     uint8_t  item;
     char     name[PART_NAME_MAX + 1];
     uint16_t mass_kg, price, sell, have, max_buy;
+    uint8_t  cat;             /* MCAT_* (rows come sorted by it) */
 } market_item_t;
+#define MCAT_MATERIALS  1
+#define MCAT_MODULES    2
+#define MCAT_AMMO       3
+#define MCAT_UPGRADES   4
+#define MCAT_SERVICES   5
+#define MCAT_COUNT      6     /* 1..5, 0 unused */
 #define MARKET_MODULE 0x80   /* item id 0x80 | part: a module fitted on the spot */
 #define MARKET_PRACTICE 0xF0 /* book (buy) / cancel (sell) a practice drone: free */
 
@@ -454,8 +469,14 @@ typedef struct {
 #define SYS_OP_REPAIR    1
 #define SYS_OP_BUILD     2
 #define SYS_OP_STOP      3
+#define SYS_OP_PART      4      /* answered with PART */
+#define SYS_OP_UPGRADE   5      /* alloy byte: the stat */
+#define SYS_OP_LOAD      6      /* alloy byte: the MARKET item */
+#define SYS_OP_HARDPOINT 7      /* section: where the new slot goes */
 #define SYS_JOB_REPAIR   1
 #define SYS_JOB_BUILD    2
+#define SYS_JOB_UPGRADE  3
+#define SYS_JOB_HARDPOINT 4
 #define SYS_F_FIGHT      0x01
 #define SYS_F_STATION    0x02
 #define SYS_F_DOCKED     0x04
@@ -478,10 +499,55 @@ typedef struct {
     uint8_t       hull_alloy;            /* the frame's ALLOY_* */
     uint16_t      hull_plates;           /* plates of the next alloy a frame rebuild takes */
     uint16_t      hull_build_s;          /* s a frame rebuild would take from here */
+    uint8_t       queued;                /* jobs waiting behind the current one */
+    uint16_t      kits;                  /* hardpoint kits in the hold */
+    uint16_t      slot_plates;           /* frame-alloy plates a hardpoint takes */
+    uint8_t       slot_mask;             /* bit n: section n can take another slot */
     uint8_t       count;
     systems_row_t rows[SYSTEMS_MAX];
     char          text[SYSTEMS_TEXT_MAX + 1];
 } msg_systems_t;
+
+/* PART: one fitted part's stats, upgrades and munitions (SYSTEMS_OP 4-6). */
+#define PART_LINES_MAX   12
+#define PART_UPS_MAX     4
+#define PART_MUNS_MAX    4
+#define PART_LABEL_MAX   12
+#define PART_VALUE_MAX   16
+#define STAT_LEVEL_MAX   3
+
+typedef struct {
+    char label[PART_LABEL_MAX + 1];
+    char value[PART_VALUE_MAX + 1];
+} part_line_t;
+
+typedef struct {
+    uint8_t  stat;
+    char     name[PART_LABEL_MAX + 1];
+    uint8_t  level, max_level;
+    uint32_t cost;            /* credits for the next level, 0 = at the top */
+    uint16_t seconds;
+} part_up_t;
+
+typedef struct {
+    uint8_t  item;
+    char     name[PART_NAME_MAX + 1];
+    uint16_t have;
+} part_mun_t;
+
+typedef struct {
+    uint8_t     section, slot, part, alloy, health;
+    uint16_t    hp, max_hp;
+    uint8_t     resist[3];   /* % of thermal, kinetic, explosive taken */
+    uint8_t     nlines;
+    part_line_t lines[PART_LINES_MAX];
+    uint8_t     nups;
+    part_up_t   ups[PART_UPS_MAX];
+    uint8_t     munition;    /* item loaded, 0 = not a launcher */
+    uint8_t     nmuns;
+    part_mun_t  muns[PART_MUNS_MAX];
+    char        text[SYSTEMS_TEXT_MAX + 1];
+} msg_part_t;
 
 typedef struct {
     uint8_t        slot, flags, w, h;
@@ -526,6 +592,7 @@ typedef struct {
         msg_notice_t        notice;
         msg_market_t        market;
         msg_systems_t       systems;
+        msg_part_t          part;
     } u;
 } proto_msg_t;
 
@@ -607,7 +674,8 @@ uint8_t proto_enc_course(uint8_t *out, uint8_t sx, uint8_t sy, uint8_t body);
 uint8_t proto_enc_trade(uint8_t *out, uint8_t item, int16_t count);
 /* TARGET: lock contact `id` (0 clears); flags TARGET_INTERCEPT / TARGET_FOLLOW. */
 uint8_t proto_enc_target(uint8_t *out, uint16_t id, uint8_t flags);
-/* SYSTEMS_OP: op SYS_OP_*, section (SYS_HULL = hull row), slot, alloy (build). */
+/* SYSTEMS_OP: op SYS_OP_*, section (SYS_HULL = hull row), slot, alloy (build;
+ * the stat for an upgrade, the item for a load). */
 uint8_t proto_enc_systems_op(uint8_t *out, uint8_t op, uint8_t section, uint8_t slot,
                              uint8_t alloy);
 uint8_t proto_enc_design(uint8_t *out, uint8_t mode, const design_t *d);
