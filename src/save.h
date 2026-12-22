@@ -50,6 +50,8 @@ bool save_store(bool archive);
 
 /* Put "host:port" first in the server list (dropping a duplicate or the
  * oldest) and remember the callsign. Does not write. */
+/* "host:port", as the server list keeps it (out: SAVE_SERVER_MAX + 1). */
+void save_entry(char *out, const char *host, uint16_t port);
 void save_remember(save_t *s, const char *host, uint16_t port, const char *name);
 /* Remove server i from the list. */
 void save_forget(save_t *s, uint8_t i);

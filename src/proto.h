@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        8
+#define PROTO_MINOR        10
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -62,6 +62,7 @@
 #define MSG_TARGET         0x18
 #define TARGET_INTERCEPT   0x01   /* TARGET flags: also set an intercept course */
 #define TARGET_FOLLOW      0x02   /* ... or follow it (sensors above 50 %) */
+#define MSG_SYSTEMS_OP     0x19
 #define MSG_DESIGN         0x20
 #define MSG_ASSET          0x21
 #define MSG_ASSET_MANIFEST 0x22
@@ -104,6 +105,7 @@
 #define MSG_REJECT         0x82
 #define MSG_PONG           0x83
 #define MSG_LOGIN          0x84
+#define MSG_TOKENS         0x85
 #define MSG_SECTOR         0x90
 #define MSG_STATUS         0x92
 #define MSG_EVENT          0x93
@@ -121,6 +123,7 @@
 #define MSG_TEMPLATES      0xA3
 #define MSG_ASSET_RESULT   0xA4
 #define MSG_MARKET         0xA5
+#define MSG_SYSTEMS        0xA6
 
 /* REJECT reasons */
 #define REJECT_BAD_VERSION 1
@@ -281,6 +284,16 @@ typedef struct {
     char     code[LOGIN_CODE_MAX + 1];
 } msg_login_t;
 
+/* TOKENS: keep these for this server, send them in the next HELLO (saved
+ * sign-in). Secrets: never shown or logged. Both point into the frame. */
+#define SESSION_TOKEN_LEN 32
+#define REFRESH_MAX       960
+typedef struct {
+    const uint8_t *session;              /* SESSION_TOKEN_LEN bytes */
+    const uint8_t *refresh;              /* rlen bytes, 0x21-0x7E */
+    uint16_t       rlen;                 /* <= REFRESH_MAX (0: none) */
+} msg_tokens_t;
+
 /* One static body of the current sector (chart units: fix32 light-seconds
  * from the sector centre). */
 typedef struct {
@@ -431,6 +444,40 @@ typedef struct {
     char          text[MARKET_TEXT_MAX + 1];
 } msg_market_t;
 
+/* SYSTEMS: every part's alloy and health and the workshop job. */
+#define SYSTEMS_MAX      24
+#define SYSTEMS_TEXT_MAX 60
+#define SYS_HULL         0xFF   /* section of the hull row */
+#define SYS_OP_QUERY     0
+#define SYS_OP_REPAIR    1
+#define SYS_OP_BUILD     2
+#define SYS_OP_STOP      3
+#define SYS_JOB_REPAIR   1
+#define SYS_JOB_BUILD    2
+#define SYS_F_FIGHT      0x01
+#define SYS_F_STATION    0x02
+#define SYS_F_DOCKED     0x04
+#define ALLOY_STEEL      0
+#define ALLOY_TITANIUM   1
+#define ALLOY_DURASTEEL  2
+#define ALLOY_COUNT      3
+
+typedef struct {
+    uint8_t  section, slot, part, alloy, health, plates;
+    uint16_t build_s;
+} systems_row_t;
+
+typedef struct {
+    uint8_t       flags;
+    uint16_t      plates[ALLOY_COUNT];   /* steel, titanium, durasteel in the hold */
+    uint8_t       job, job_section, job_slot, job_alloy;
+    uint16_t      job_left;              /* s */
+    uint8_t       hull;                  /* % */
+    uint8_t       count;
+    systems_row_t rows[SYSTEMS_MAX];
+    char          text[SYSTEMS_TEXT_MAX + 1];
+} msg_systems_t;
+
 typedef struct {
     uint8_t        slot, flags, w, h;
     uint16_t       base, len, at;
@@ -456,6 +503,7 @@ typedef struct {
         msg_welcome_t       welcome;
         msg_reject_t        reject;
         msg_login_t         login;
+        msg_tokens_t        tokens;
         uint16_t            pong_token;
         msg_sector_t        sector;
         msg_status_t        status;
@@ -472,6 +520,7 @@ typedef struct {
         msg_palette_t       palette;
         msg_notice_t        notice;
         msg_market_t        market;
+        msg_systems_t       systems;
     } u;
 } proto_msg_t;
 
@@ -533,7 +582,13 @@ uint8_t proto_read_templates(const msg_list_t *l, template_t *out, uint8_t max,
  * return its total size in bytes; 0 on invalid arguments. out must hold
  * PROTO_ENC_MAX bytes. */
 #define PROTO_ENC_MAX (PROTO_HDR_LEN + 2 + 2 * (ASSET_MAX_TAG + 1))
-uint8_t proto_enc_hello(uint8_t *out, const char *name);
+/* HELLO with an earlier sign-in's tokens (session NULL / rlen 0: none).
+ * Writes everything but the refresh token's rlen bytes, which the caller
+ * sends straight after (the frame length counts them). */
+uint8_t proto_enc_hello(uint8_t *out, const char *name, const uint8_t *session,
+                        uint16_t rlen);
+/* A refresh token the protocol allows: <= REFRESH_MAX bytes of 0x21-0x7E. */
+bool proto_refresh_ok(const uint8_t *t, uint16_t n);
 uint8_t proto_enc_ping(uint8_t *out, uint16_t token);
 uint8_t proto_enc_bye(uint8_t *out);
 /* t: now_ms() when sent (wraps); the server replays the steering timeline */
@@ -547,6 +602,9 @@ uint8_t proto_enc_course(uint8_t *out, uint8_t sx, uint8_t sy, uint8_t body);
 uint8_t proto_enc_trade(uint8_t *out, uint8_t item, int16_t count);
 /* TARGET: lock contact `id` (0 clears); flags TARGET_INTERCEPT / TARGET_FOLLOW. */
 uint8_t proto_enc_target(uint8_t *out, uint16_t id, uint8_t flags);
+/* SYSTEMS_OP: op SYS_OP_*, section (SYS_HULL = hull row), slot, alloy (build). */
+uint8_t proto_enc_systems_op(uint8_t *out, uint8_t op, uint8_t section, uint8_t slot,
+                             uint8_t alloy);
 uint8_t proto_enc_design(uint8_t *out, uint8_t mode, const design_t *d);
 /* entries: n x {u8 tag, u8 format}, n <= ASSET_MAX_TAG + 1 */
 uint8_t proto_enc_manifest(uint8_t *out, const uint8_t *entries, uint8_t n);

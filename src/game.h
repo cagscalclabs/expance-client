@@ -73,6 +73,10 @@ typedef struct {
     msg_power_t power;
     msg_market_t market;          /* last MARKET (station supplies + hold) */
     bool     have_market;
+    msg_systems_t systems;        /* last SYSTEMS (alloys, health, workshop job) */
+    bool     have_systems;
+    char     sys_note[SYSTEMS_TEXT_MAX + 1];   /* last non-empty SYSTEMS text */
+    uint32_t sys_note_ms;
 
     /* autopilot course as last set by this client */
     bool     course_set;

@@ -543,6 +543,14 @@ void game_apply(const proto_msg_t *m, uint32_t now)
         world.power = m->u.power;
         world.have_power = true;
         break;
+    case MSG_SYSTEMS:
+        world.systems = m->u.systems;
+        world.have_systems = true;
+        if (m->u.systems.text[0]) {
+            strcpy(world.sys_note, m->u.systems.text);
+            world.sys_note_ms = now;
+        }
+        break;
     case MSG_MARKET:
         world.market = m->u.market;
         world.have_market = true;

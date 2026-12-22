@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include "../../src/auth.h"
 #include "../../src/save.h"
 
 char *fmt_u32(char *dst, uint32_t v)     /* util.c needs the CE clock */
@@ -64,6 +65,40 @@ int main(void)
         memset(bad + SAVE_MAGIC_LEN + 2, 'a', 60);
         assert(save_parse(bad, sizeof bad, &back) == 0);
     }
-    printf("save: round trip, 5-server memory and damaged files OK\n");
+    /* saved sign-in tokens (auth.c) */
+    {
+        static uint8_t a[AUTH_HEAD_MAX + REFRESH_MAX];
+        uint8_t sess[SESSION_TOKEN_LEN];
+        const uint8_t *ps, *pr;
+        char entry[SAVE_SERVER_MAX + 1], name[9], other[9];
+        const char *rt = "eyJhbGciOiJIUzI1NiJ9.e30.sig-_~";
+        uint16_t rl, len = (uint16_t)strlen(rt);
+        uint8_t h;
+
+        for (i = 0; i < SESSION_TOKEN_LEN; i++)
+            sess[i] = (uint8_t)(i * 7);
+        save_entry(entry, "expance.example.net", 7470);
+        assert(!strcmp(entry, "expance.example.net:7470"));
+        auth_varname(name, entry);
+        auth_varname(other, "expance.example.net:7471");
+        assert(strlen(name) == 8 && !memcmp(name, "EXPA", 4) && strcmp(name, other));
+        h = auth_encode_head(a, entry, sess, len);
+        memcpy(a + h, rt, len);
+        assert(auth_parse(a, (uint16_t)(h + len), entry, &ps, &pr, &rl));
+        assert(!memcmp(ps, sess, SESSION_TOKEN_LEN) && rl == len && !memcmp(pr, rt, len));
+        /* no refresh token: session only */
+        h = auth_encode_head(a, entry, sess, 0);
+        assert(auth_parse(a, h, entry, &ps, &pr, &rl) && rl == 0);
+        /* another server's file (a name collision), truncated, damaged */
+        assert(!auth_parse(a, h, "expance.example.net:7471", &ps, &pr, &rl));
+        h = auth_encode_head(a, entry, sess, len);
+        memcpy(a + h, rt, len);
+        assert(!auth_parse(a, (uint16_t)(h + len - 1), entry, &ps, &pr, &rl));
+        a[h + 3] = ' ';
+        assert(!auth_parse(a, (uint16_t)(h + len), entry, &ps, &pr, &rl));
+        assert(!auth_parse((const uint8_t *)"ExpanCESAVE", 11, entry, &ps, &pr, &rl));
+        assert(!auth_encode_head(a, entry, sess, REFRESH_MAX + 1));
+    }
+    printf("save: round trip, 5-server memory, damaged files and saved sign-in OK\n");
     return 0;
 }

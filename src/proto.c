@@ -401,6 +401,40 @@ static proto_result_t dec_market(reader_t *r, msg_market_t *m)
     return r->bad ? PROTO_MALFORMED : PROTO_OK;
 }
 
+static proto_result_t dec_systems(reader_t *r, msg_systems_t *m)
+{
+    uint8_t i, n;
+    m->flags = rd_u8(r);
+    for (i = 0; i < ALLOY_COUNT; i++)
+        m->plates[i] = rd_u16(r);
+    m->job = rd_u8(r);
+    m->job_section = rd_u8(r);
+    m->job_slot = rd_u8(r);
+    m->job_alloy = rd_u8(r);
+    m->job_left = rd_u16(r);
+    m->hull = rd_u8(r);
+    n = rd_u8(r);
+    if (r->bad || n > SYSTEMS_MAX || m->hull > 100)
+        return PROTO_MALFORMED;
+    m->count = 0;
+    for (i = 0; i < n; i++) {
+        systems_row_t *x = &m->rows[m->count];
+        x->section = rd_u8(r);
+        x->slot = rd_u8(r);
+        x->part = rd_u8(r);
+        x->alloy = rd_u8(r);
+        x->health = rd_u8(r);
+        x->plates = rd_u8(r);
+        x->build_s = rd_u16(r);
+        if (r->bad)
+            return PROTO_MALFORMED;
+        if (x->section < NSECT && x->alloy < ALLOY_COUNT && x->health <= 100)
+            m->count++;           /* rows out of range are dropped */
+    }
+    rd_str(r, m->text, SYSTEMS_TEXT_MAX);
+    return r->bad ? PROTO_MALFORMED : PROTO_OK;
+}
+
 proto_result_t proto_decode(uint8_t type, const uint8_t *payload,
                             uint16_t len, proto_msg_t *out)
 {
@@ -430,6 +464,19 @@ proto_result_t proto_decode(uint8_t type, const uint8_t *payload,
         rd_str(&r, out->u.login.url, PROTO_TEXT_MAX);
         rd_str(&r, out->u.login.code, LOGIN_CODE_MAX);
         break;
+    case MSG_TOKENS: {
+        msg_tokens_t *t = &out->u.tokens;
+        if (rd_u8(&r) != SESSION_TOKEN_LEN)
+            return PROTO_MALFORMED;
+        t->session = r.p;
+        rd_skip(&r, SESSION_TOKEN_LEN);
+        t->rlen = rd_u16(&r);
+        t->refresh = r.p;
+        if (r.bad || t->rlen > r.left || !proto_refresh_ok(t->refresh, t->rlen))
+            return PROTO_MALFORMED;
+        rd_skip(&r, t->rlen);
+        break;
+    }
     case MSG_SECTOR:
         return dec_sector(&r, &out->u.sector);
     case MSG_STATUS:
@@ -506,6 +553,8 @@ proto_result_t proto_decode(uint8_t type, const uint8_t *payload,
     }
     case MSG_MARKET:
         return dec_market(&r, &out->u.market);
+    case MSG_SYSTEMS:
+        return dec_systems(&r, &out->u.systems);
     case MSG_ASSET_RESULT:
         out->u.asset.tag = rd_u8(&r);
         out->u.asset.ok = rd_u8(&r);
@@ -690,23 +739,43 @@ static uint8_t *frame_begin(uint8_t *out, uint8_t type, uint16_t payload_len)
     return out + 3;
 }
 
-uint8_t proto_enc_hello(uint8_t *out, const char *name)
+bool proto_refresh_ok(const uint8_t *t, uint16_t n)
+{
+    uint16_t i;
+    if (n > REFRESH_MAX)
+        return false;
+    for (i = 0; i < n; i++)
+        if (t[i] < 0x21 || t[i] > 0x7E)
+            return false;
+    return true;
+}
+
+uint8_t proto_enc_hello(uint8_t *out, const char *name, const uint8_t *session,
+                        uint16_t rlen)
 {
     size_t n = strlen(name);
+    uint8_t s = session ? SESSION_TOKEN_LEN : 0;
     uint8_t *p;
     size_t i;
 
-    if (n < PROTO_NAME_MIN || n > PROTO_NAME_MAX)
+    if (n < PROTO_NAME_MIN || n > PROTO_NAME_MAX || rlen > REFRESH_MAX)
         return 0;
     for (i = 0; i < n; i++)
         if (!proto_char_ok(name[i]))
             return 0;
-    p = frame_begin(out, MSG_HELLO, (uint8_t)(3 + n));
+    p = frame_begin(out, MSG_HELLO, (uint16_t)(3u + n + 1u + s + 2u + rlen));
     p[0] = PROTO_MAJOR;
     p[1] = PROTO_MINOR;
     p[2] = (uint8_t)n;
     memcpy(p + 3, name, n);
-    return (uint8_t)(3 + 3 + n);
+    p += 3 + n;
+    *p++ = s;
+    if (s)
+        memcpy(p, session, s);
+    p += s;
+    p[0] = (uint8_t)(rlen & 0xFF);
+    p[1] = (uint8_t)(rlen >> 8);
+    return (uint8_t)(p + 2 - out);
 }
 
 uint8_t proto_enc_ping(uint8_t *out, uint16_t token)
@@ -791,6 +860,17 @@ uint8_t proto_enc_target(uint8_t *out, uint16_t id, uint8_t flags)
     p[1] = (uint8_t)(id >> 8);
     p[2] = flags;
     return 6;
+}
+
+uint8_t proto_enc_systems_op(uint8_t *out, uint8_t op, uint8_t section, uint8_t slot,
+                             uint8_t alloy)
+{
+    uint8_t *p = frame_begin(out, MSG_SYSTEMS_OP, 4);
+    p[0] = op;
+    p[1] = section;
+    p[2] = slot;
+    p[3] = alloy;
+    return 7;
 }
 
 uint8_t proto_enc_design(uint8_t *out, uint8_t mode, const design_t *d)

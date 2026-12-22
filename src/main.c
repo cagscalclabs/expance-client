@@ -2,7 +2,8 @@
  * ExpanCE -- TI-84 Plus CE client.
  *
  * State machine:
- *   TITLE -> SERVERS -> CONNECT -> HANDSHAKE [sign-in] -> SHIPYARD -> PLAY <-> MAP / POWER
+ *   TITLE -> SERVERS -> CONNECT -> HANDSHAKE [sign-in] -> SHIPYARD -> PLAY <-> MAP / POWER /
+ *                                                                     MARKET / SYSTEMS
  *                                                            |  (ship lost =
  *                                                            |   overlay until
  *                                                            v   the respawn)
@@ -22,7 +23,8 @@
  * stop, MODE weapon group, ALPHA next target, ZOOM camera 1st/3rd person,
  * GRAPH sector map + sensors (left/right: celestial / tactical), TRACE power
  * management, Y= dock at a station or orbit a planet (again: leave orbit;
- * docked: station supplies), WINDOW refit (docked), CLEAR leave.
+ * docked: station supplies), WINDOW systems (repair and alloy rebuilds;
+ * not during a fight; WINDOW again there: refit when docked), CLEAR leave.
  * GRAPH / TRACE again goes back to the view of space.
  */
 #include <stdbool.h>
@@ -37,6 +39,7 @@
 #endif
 #include "game.h"
 #include "input.h"
+#include "auth.h"
 #include "net.h"
 #include "proto.h"
 #include "render.h"
@@ -72,6 +75,7 @@ typedef enum {
     ST_MAP,
     ST_POWER,
     ST_MARKET,
+    ST_SYSTEMS,
     ST_NOTICE,
     ST_POPUP,
     ST_QUIT,
@@ -211,6 +215,7 @@ static void update_servers(uint32_t now)
     if (input_repeat(7, kb_Down))
         server_sel = server_sel < n ? (uint8_t)(server_sel + 1) : 0;
     if (input_pressed(1, kb_Del) && server_sel < n) {
+        auth_forget(save.servers[server_sel]);      /* and its saved sign-in */
         save_forget(&save, server_sel);
         save_dirty = true;
         form_status = write_save(false) ? "Server removed" : "Could not update EXPSAVE";
@@ -452,6 +457,15 @@ static bool process_frames(uint32_t now)
             login_until_ms = now + (uint32_t)msg.u.login.expires * 1000u;
             login_active = true;
             break;
+        case MSG_TOKENS: {
+            /* saved sign-in: keep them for this server (archived) */
+            char entry[SAVE_SERVER_MAX + 1];
+            save_entry(entry, conn_host, conn_port);
+            auth_store(entry, msg.u.tokens.session, msg.u.tokens.refresh,
+                       msg.u.tokens.rlen);
+            assets_load();   /* a new variable can move EXPASSET: see write_save */
+            break;
+        }
         case MSG_REJECT:
             end_session(false);
             go_notice("REJECTED", proto_reject_reason(msg.u.reject.reason),
@@ -556,10 +570,22 @@ static void update_handshake(uint32_t now)
         break;
     case NET_CONNECTED:
         if (hs_step < 3) {
-            uint8_t buf[PROTO_ENC_MAX];
+            static uint8_t buf[PROTO_ENC_MAX];
+            char entry[SAVE_SERVER_MAX + 1];
+            const uint8_t *session = NULL, *refresh = NULL;
+            uint16_t rlen = 0;
+            uint8_t n;
             hs_step = 3;
             hs_start_ms = now;
-            send_frame(proto_enc_hello(buf, name_field), buf);
+            /* an earlier sign-in's tokens, if any: session, then refresh */
+            save_entry(entry, conn_host, conn_port);
+            if (!auth_find(entry, &session, &refresh, &rlen)) {
+                session = NULL;
+                rlen = 0;
+            }
+            n = proto_enc_hello(buf, name_field, session, rlen);
+            if (n)
+                net_send_big(buf, n, refresh, rlen);
         }
         detail = welcomed ? "Loading shipyard..." : "Waiting for WELCOME...";
         if ((uint32_t)(now - hs_start_ms) > WELCOME_TIMEOUT_MS) {
@@ -638,6 +664,8 @@ static void leave_session(void)
 
 static void go_play(void);
 static void send_trade(uint8_t item, int16_t count);
+static void go_systems(void);
+static app_state_t refit_back = ST_MARKET;   /* where the refit shipyard returns to */
 
 static void update_shipyard(uint32_t now)
 {
@@ -645,8 +673,12 @@ static void update_shipyard(uint32_t now)
     sy_action_t a = shipyard_update(now);
 
     if (a == SY_QUIT) {
-        if (shipyard.refit) {        /* back to the station's Supplies */
+        if (shipyard.refit) {        /* back to Supplies or Systems */
             shipyard.refit = false;
+            if (refit_back == ST_SYSTEMS) {
+                go_systems();
+                return;
+            }
             state = ST_MARKET;
             send_trade(0, 0);
             return;
@@ -736,8 +768,9 @@ static void send_trade(uint8_t item, int16_t count)
 static uint8_t market_sel;
 
 /* [window] while docked: the shipyard, rebuilding the ship where it sits. */
-static void go_refit(void)
+static void go_refit(app_state_t back)
 {
+    refit_back = back;
     state = ST_SHIPYARD;
     shipyard_enter();
     shipyard.refit = true;
@@ -795,11 +828,8 @@ static void update_play(uint32_t now)
     if (input_pressed(6, kb_Mul))
         send_action(ACT_WARP);
     if (input_pressed(1, kb_Window)) {
-        if (world.st.flags & STF_DOCKED) {
-            go_refit();
-            return;
-        }
-        game_log(CHAN_SYSTEM, "Refit: dock at a station first.");
+        go_systems();                /* (it comes back here during a fight) */
+        return;
     }
     if (input_pressed(1, kb_Del))
         send_action(ACT_ALL_STOP);
@@ -949,7 +979,7 @@ static void update_market(uint32_t now)
         return;
     }
     if (input_pressed(1, kb_Window)) {  /* refit the docked ship */
-        go_refit();
+        go_refit(ST_MARKET);
         return;
     }
     if (world.have_market && mk->count) {
@@ -979,6 +1009,88 @@ static void update_market(uint32_t now)
     }
     game_age_effects();
     render_market(market_sel, now);
+}
+
+/* ---- [window] systems: the ship's workshop ------------------------------ */
+
+#define SYS_POLL_MS 1000u
+
+static uint8_t sys_sel, sys_alloy;
+static uint32_t sys_polled;
+
+static void send_systems(uint8_t op, uint8_t section, uint8_t slot, uint8_t alloy)
+{
+    uint8_t buf[PROTO_ENC_MAX];
+    send_frame(proto_enc_systems_op(buf, op, section, slot, alloy), buf);
+    sys_polled = now_ms();
+}
+
+static void go_systems(void)
+{
+    state = ST_SYSTEMS;
+    world.have_systems = false;
+    world.sys_note[0] = '\0';
+    send_systems(SYS_OP_QUERY, 0, 0, 0);
+}
+
+/* Up/down pick a row (the hull, then each part); left/right the alloy to
+ * rebuild it in; ENTER repairs, 2nd rebuilds, DEL stops the job. */
+static void update_systems(uint32_t now)
+{
+    const msg_systems_t *sy = &world.systems;
+    if (input_pressed(6, kb_Clear)) {
+        go_play();
+        return;
+    }
+    if (input_pressed(1, kb_Window)) {
+        if (world.st.flags & STF_DOCKED)
+            go_refit(ST_SYSTEMS);
+        else
+            go_play();
+        return;
+    }
+    if (world.have_systems) {
+        uint8_t n = (uint8_t)(sy->count + 1), sec = SYS_HULL, slot = 0, cur = ALLOY_DURASTEEL;
+        if (sy->flags & SYS_F_FIGHT) {
+            game_log(CHAN_SYSTEM, "Systems: not during a fight.");
+            go_play();
+            return;
+        }
+        if (sys_sel >= n)
+            sys_sel = (uint8_t)(n - 1);
+        if (input_repeat(7, kb_Up) && sys_sel > 0) {
+            sys_sel--;
+            sys_alloy = 0;
+        }
+        if (input_repeat(7, kb_Down) && sys_sel + 1 < n) {
+            sys_sel++;
+            sys_alloy = 0;
+        }
+        if (sys_sel) {
+            const systems_row_t *x = &sy->rows[sys_sel - 1];
+            sec = x->section;
+            slot = x->slot;
+            cur = x->alloy;
+        }
+        if (input_pressed(7, kb_Left) && sys_alloy > 0)
+            sys_alloy--;
+        if (input_pressed(7, kb_Right) && sys_alloy + 1 < ALLOY_COUNT)
+            sys_alloy++;
+        if (sys_alloy <= cur)        /* only a better alloy */
+            sys_alloy = cur + 1 < ALLOY_COUNT ? (uint8_t)(cur + 1) : cur;
+        if (input_pressed(6, kb_Enter))
+            send_systems(SYS_OP_REPAIR, sec, slot, 0);
+        else if (input_pressed(1, kb_2nd) && sys_sel && sys_alloy > cur)
+            send_systems(SYS_OP_BUILD, sec, slot, sys_alloy);
+        else if (input_pressed(1, kb_Del) && sy->job)
+            send_systems(SYS_OP_STOP, 0, 0, 0);
+    }
+    if ((uint32_t)(now - sys_polled) >= SYS_POLL_MS)
+        send_systems(SYS_OP_QUERY, 0, 0, 0);
+    if (!session_tick(now, 0, true, false))
+        return;
+    game_age_effects();
+    render_systems(sys_sel, sys_alloy, now);
 }
 
 static void update_power(uint32_t now)
@@ -1094,7 +1206,7 @@ static void update_popup(uint32_t now)
 static bool in_session(app_state_t s)
 {
     return s == ST_SHIPYARD || s == ST_PLAY || s == ST_MAP || s == ST_POWER ||
-           s == ST_MARKET;
+           s == ST_MARKET || s == ST_SYSTEMS;
 }
 
 int main(void)
@@ -1194,6 +1306,7 @@ int main(void)
         case ST_MAP:       update_map(now); break;
         case ST_POWER:     update_power(now); break;
         case ST_MARKET:    update_market(now); break;
+        case ST_SYSTEMS:   update_systems(now); break;
         case ST_NOTICE:    update_notice(); break;
         case ST_POPUP:     update_popup(now); break;
         default:           state = ST_QUIT; break;

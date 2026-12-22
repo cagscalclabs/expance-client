@@ -17,10 +17,12 @@ MODEL = P.WireModel(((60, 0, 0), (-30, 40, 0), (-30, -40, 0)),
 _w = P.Writer()
 MODEL.write(_w)
 VALUE = bytes(_w.buf)
-EXPECT = [P.Hello(P.PROTO_MAJOR, P.PROTO_MINOR, "Kai"), P.Ping(0xBEEF), P.Input(7, 0x0121, 0xBEEF),
+EXPECT = [P.Hello(P.PROTO_MAJOR, P.PROTO_MINOR, "Kai"),
+          P.Hello(P.PROTO_MAJOR, P.PROTO_MINOR, "Kai", bytes(range(32)), "rt-1"), P.Ping(0xBEEF), P.Input(7, 0x0121, 0xBEEF),
           P.Scan(), P.ActionMsg(3), P.ViewAck(0x1234), P.DesignMsg(1, DESIGN),
           P.PowerSet(P.System.SHIELDS, 4), P.Course(129, 127, 0xFF), P.Course(3, 250, 2),
           P.Trade(1, 12), P.Trade(1, -300), P.Target(0x1234, 1), P.Target(0, 0),
+          P.SystemsOp(2, 3, 1, 2), P.SystemsOp(1, 0xFF, 0, 0),
           P.AssetManifest([(0, 1), (7, 4), (0, 2)]), P.Asset(0, 20, 0, VALUE),
           P.Asset(0, P.MAX_ASSET_LEN, P.MAX_FRAME - 1 - P.ASSET_CHUNK_HDR, b"\x05\x06\xff"),
           P.Bye()]

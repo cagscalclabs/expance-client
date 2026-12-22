@@ -74,20 +74,25 @@ uint16_t save_encode(const save_t *s, uint8_t *buf)
     return (uint16_t)(b - buf);
 }
 
+void save_entry(char *out, const char *host, uint16_t port)
+{
+    size_t n = strlen(host);
+    if (n > SAVE_HOST_MAX)
+        n = SAVE_HOST_MAX;
+    memcpy(out, host, n);
+    out += n;
+    *out++ = ':';
+    out = fmt_u32(out, port);
+    *out = '\0';
+}
+
 void save_remember(save_t *s, const char *host, uint16_t port, const char *name)
 {
     char entry[SAVE_SERVER_MAX + 1];
-    size_t n = strlen(host);
+    size_t n;
     uint8_t i, keep;
-    char *e;
 
-    if (n > SAVE_HOST_MAX)
-        n = SAVE_HOST_MAX;
-    memcpy(entry, host, n);
-    e = entry + n;
-    *e++ = ':';
-    e = fmt_u32(e, port);
-    *e = '\0';
+    save_entry(entry, host, port);
     /* drop a duplicate, else the oldest when full; shift the rest down */
     for (keep = 0; keep < s->nservers; keep++)
         if (!strcmp(s->servers[keep], entry))

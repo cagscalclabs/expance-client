@@ -6,7 +6,7 @@
 #     every sprite must pass the client's own checks and every SPRITE op
 #     must name a loaded slot
 #  2. decode the client's encoder output with the server's protocol module
-#  3. the save file (EXPSAVE) encoder/parser
+#  3. the save file (EXPSAVE) and saved sign-in (EXPAxxxx) encoders/parsers
 #  4. turn prediction (game.c) against a simulated server with network jitter
 #  5. the lwIP heap margin of the last build (tools/check_heap.sh)
 set -e
@@ -26,7 +26,7 @@ else
     exit 1
 fi
 cc -std=c99 -Wall -Wextra -DEXPANCE_HOST_TEST -Istub -I../../src -o /tmp/expance_save_check \
-    save_check.c ../../src/save.c
+    save_check.c ../../src/save.c ../../src/auth.c ../../src/proto.c
 /tmp/expance_save_check
 cc -std=c99 -Wall -Wextra -g -fsanitize=address,undefined -Istub -I../../src -o /tmp/expance_pred_check \
     pred_check.c ../../src/game.c ../../src/proto.c -lm

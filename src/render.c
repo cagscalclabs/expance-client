@@ -2546,6 +2546,192 @@ void render_market(uint8_t sel, uint32_t now)
     frame_end();
 }
 
+/* ---- [window] systems: alloys, health and the workshop ------------- */
+
+#define SYS_ROWS_SHOWN 10
+#define SYS_ROW_Y      58
+#define SYS_ROW_H      12
+#define SYS_NOTE_MS    5000u
+
+static const char *const alloy_names[ALLOY_COUNT] = {"Steel", "Titanium", "Durasteel"};
+static const uint8_t alloy_colors[ALLOY_COUNT] = {C_GREY, C_CYAN, C_PURPLE};
+
+/* "Fore Pulse laser" or "Hull": what a (section, slot) row is. */
+static char *sys_what(char *p, uint8_t section, uint8_t part)
+{
+    const char *s;
+    size_t n;
+    if (section == SYS_HULL) {
+        memcpy(p, "Hull", 4);
+        return p + 4;
+    }
+    s = section < NSECT ? section_short[section] : "?";
+    n = strlen(s);
+    memcpy(p, s, n);
+    p += n;
+    *p++ = ' ';
+    s = part_name(part);
+    n = strlen(s);
+    if (n > PART_NAME_MAX)
+        n = PART_NAME_MAX;
+    memcpy(p, s, n);
+    return p + n;
+}
+
+static char *fmt_secs(char *p, uint16_t s)
+{
+    if (s >= 120u) {
+        p = fmt_u32(p, (s + 30u) / 60u);
+        memcpy(p, " min", 4);
+        return p + 4;
+    }
+    p = fmt_u32(p, s);
+    *p++ = ' ';
+    *p++ = 's';
+    return p;
+}
+
+void render_systems(uint8_t sel, uint8_t alloy, uint32_t now)
+{
+    const msg_systems_t *sy = &world.systems;
+    char buf[64];          /* the plates line: up to 51 chars */
+    char *p;
+    uint8_t i, n, first;
+    int y;
+
+    frame_begin();
+    text("SYSTEMS", 4, 3, C_CYAN);
+    gfx_SetColor(C_DKCYAN);
+    gfx_HorizLine(0, 13, 320);
+    if (!world.have_systems) {
+        text_center("Checking the ship...", 100, C_GREY);
+        frame_end();
+        return;
+    }
+    if (sy->flags & (SYS_F_DOCKED | SYS_F_STATION)) {
+        const char *s = sy->flags & SYS_F_DOCKED ? "Docked: builds 4x" : "Near a station: builds 4x";
+        text(s, 316 - (int)gfx_GetStringWidth(s), 3, C_GREEN);
+    }
+
+    /* the plates in the hold */
+    p = buf;
+    memcpy(p, "Plates ", 7);
+    p += 7;
+    for (i = 0; i < ALLOY_COUNT; i++) {
+        size_t k = strlen(alloy_names[i]);
+        memcpy(p, alloy_names[i], k);
+        p += k;
+        *p++ = ' ';
+        p = fmt_u32(p, sy->plates[i]);
+        if (i + 1 < ALLOY_COUNT) {
+            *p++ = ' ';
+            *p++ = ' ';
+        }
+    }
+    *p = '\0';
+    text(buf, 4, 19, C_GREY);
+
+    /* the job */
+    p = buf;
+    if (!sy->job) {
+        memcpy(p, "Workshop idle", 13);
+        p += 13;
+    } else {
+        uint8_t part = 0;
+        for (i = 0; i < sy->count; i++)
+            if (sy->rows[i].section == sy->job_section && sy->rows[i].slot == sy->job_slot)
+                part = sy->rows[i].part;
+        if (sy->job == SYS_JOB_REPAIR) {
+            memcpy(p, "Repairing ", 10);
+            p += 10;
+        } else {
+            memcpy(p, "Rebuilding ", 11);
+            p += 11;
+        }
+        p = sys_what(p, sy->job_section, part);
+        memcpy(p, ": ", 2);
+        p = fmt_secs(p + 2, sy->job_left);
+    }
+    *p = '\0';
+    text(buf, 4, 31, sy->job ? C_YELLOW : C_DIM);
+
+    text("Part", 4, 46, C_DIM);
+    text("Alloy", 180, 46, C_DIM);
+    text("Health", 316 - (int)gfx_GetStringWidth("Health"), 46, C_DIM);
+    n = (uint8_t)(sy->count + 1);
+    first = sel >= SYS_ROWS_SHOWN ? (uint8_t)(sel - SYS_ROWS_SHOWN + 1) : 0;
+    for (i = first; i < n && i < first + SYS_ROWS_SHOWN; i++) {
+        uint8_t sec = SYS_HULL, slot = 0, part = 0, al = ALLOY_STEEL, hp = sy->hull;
+        bool busy;
+        if (i) {
+            const systems_row_t *x = &sy->rows[i - 1];
+            sec = x->section;
+            slot = x->slot;
+            part = x->part;
+            al = x->alloy;
+            hp = x->health;
+        }
+        busy = sy->job && sy->job_section == sec && (sec == SYS_HULL || sy->job_slot == slot);
+        y = SYS_ROW_Y + (i - first) * SYS_ROW_H;
+        if (i == sel) {
+            gfx_SetColor(C_DKBLUE);
+            gfx_FillRectangle(1, y - 3, 318, SYS_ROW_H);
+            gfx_SetColor(C_CYAN);
+            gfx_Rectangle(1, y - 3, 318, SYS_ROW_H);
+        }
+        p = sys_what(buf, sec, part);
+        if (busy)
+            *p++ = '*';
+        *p = '\0';
+        text(buf, 4, y, i == sel ? C_WHITE : C_GREY);
+        text(alloy_names[al], 180, y, alloy_colors[al]);
+        bar(236, y, 40, hp, supply_color(hp));
+        p = fmt_uint(buf, hp, 1);
+        *p++ = '%';
+        *p = '\0';
+        text(buf, 316 - (int)gfx_GetStringWidth(buf), y, supply_color(hp));
+    }
+    if (first > 0)
+        text("^", 160, SYS_ROW_Y - 9, C_DIM);
+    if (first + SYS_ROWS_SHOWN < n)
+        text("v", 160, SYS_ROW_Y + SYS_ROWS_SHOWN * SYS_ROW_H - 3, C_DIM);
+
+    /* the selected row: what a rebuild would take */
+    y = SYS_ROW_Y + SYS_ROWS_SHOWN * SYS_ROW_H + 6;
+    p = buf;
+    if (!sel) {
+        memcpy(p, "ENTER: repair, 1 steel plate per 10 pts", 39);
+        p += 39;
+    } else if (sel <= sy->count) {
+        const systems_row_t *x = &sy->rows[sel - 1];
+        if (alloy <= x->alloy || alloy >= ALLOY_COUNT) {
+            memcpy(p, "Best alloy already", 18);
+            p += 18;
+        } else {
+            size_t k = strlen(alloy_names[alloy]);
+            *p++ = '<';
+            memcpy(p, alloy_names[alloy], k);
+            p += k;
+            memcpy(p, "> ", 2);
+            p = fmt_u32(p + 2, x->plates);
+            memcpy(p, " plates (have ", 14);
+            p = fmt_u32(p + 14, sy->plates[alloy]);
+            memcpy(p, "), ", 3);
+            p = fmt_secs(p + 3, x->build_s);
+        }
+    }
+    *p = '\0';
+    text(buf, 4, y, C_GREY);
+    if (world.sys_note[0] && (uint32_t)(now - world.sys_note_ms) < SYS_NOTE_MS)
+        text_center(world.sys_note, y + 11, C_ORANGE);
+
+    text("UP/DOWN part   LEFT/RIGHT rebuild alloy", 4, 204, C_DIM);
+    text("ENTER repair  2nd rebuild  DEL stop job", 4, 214, C_DIM);
+    text(world.st.flags & STF_DOCKED ? "WINDOW refit ship   CLEAR back"
+                                     : "WINDOW/CLEAR back", 4, 224, C_DIM);
+    frame_end();
+}
+
 /* ---- title ---------------------------------------------------------- */
 
 /* Logo glyph strokes on a 4 x 8 grid (x0,y0,x1,y1 per stroke). */

@@ -20,7 +20,8 @@ tpl = SH.TEMPLATES[int(sys.argv[1]) if len(sys.argv) > 1 else 0]
 sim = Sim(Galaxy(7470), training_drones=True)
 pid = sim.add_player("Host")
 for m in ([P.Welcome(P.PROTO_MAJOR, P.PROTO_MINOR, pid, 10, 0, "hi"), sim.palette_msg(pid)]
-          + SS.catalog_msgs(None)):
+          + SS.catalog_msgs(None)
+          + [P.Tokens(bytes(range(32)), "eyJhbGciOiJIUzUxMiJ9." + "x" * 700 + ".sig")]):
     out.write(P.encode(m))
 st = SH.validate(tpl.design)
 out.write(P.encode(SS.design_result(0, True, st, st.price, SH.START_CREDITS, "Design OK.")))
@@ -89,6 +90,17 @@ sim.action(pid, P.Action.DOCK_ORBIT)        # [y=]: dock
 tick()
 for item, n in ((0, 0), (1, 5), (1, -2), (1, 30000), (7, 1)):
     out.write(P.encode(sim.trade(pid, item, n)))
+# [window] systems: buy plates, rebuild a part (docked: 4x), stop, repair refused docked
+out.write(P.encode(sim.trade(pid, SH.ItemId.DURASTEEL, 1)))     # salvage only: refused
+s.cargo.clear()
+s.cargo.update({SH.ItemId.STEEL: 3, SH.ItemId.TITANIUM: 60, SH.ItemId.DURASTEEL: 1})
+_fight, sim.players[pid].fight = sim.players[pid].fight, None
+_sec, _slot, _ = next(iter(s.design.parts()))
+for op, sec, slot, alloy in ((0, 0, 0, 0), (2, int(_sec), _slot, 1), (0, 0, 0, 0), (3, 0, 0, 0),
+                             (1, 0xFF, 0, 0), (2, 0xFF, 0, 2)):
+    out.write(P.encode(sim.systems(pid, op, sec, slot, alloy)))
+out.write(P.encode(sim.systems(pid, 2, int(_sec), _slot, 1)))   # a build left running
+sim.players[pid].fight = _fight
 tick()
 sim.action(pid, P.Action.SPEED_UP)          # undock
 

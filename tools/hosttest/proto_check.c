@@ -42,7 +42,14 @@ static int encode_all(void)
         for (i = 0; i < d.n[s]; i++)
             d.slot[s][i] = (uint8_t)(s * 2 + i + 1);
     }
-    fwrite(out, 1, proto_enc_hello(out, "Kai"), stdout);
+    fwrite(out, 1, proto_enc_hello(out, "Kai", NULL, 0), stdout);
+    {                                    /* with tokens: the refresh token follows */
+        uint8_t sess[SESSION_TOKEN_LEN];
+        for (i = 0; i < SESSION_TOKEN_LEN; i++)
+            sess[i] = i;
+        fwrite(out, 1, proto_enc_hello(out, "Kai", sess, 4), stdout);
+        fwrite("rt-1", 1, 4, stdout);
+    }
     fwrite(out, 1, proto_enc_ping(out, 0xBEEF), stdout);
     fwrite(out, 1, proto_enc_input(out, 7, 0x0121, 0xBEEF), stdout);
     fwrite(out, 1, proto_enc_scan(out), stdout);
@@ -56,6 +63,8 @@ static int encode_all(void)
     fwrite(out, 1, proto_enc_trade(out, 1, -300), stdout);
     fwrite(out, 1, proto_enc_target(out, 0x1234, TARGET_INTERCEPT), stdout);
     fwrite(out, 1, proto_enc_target(out, 0, 0), stdout);
+    fwrite(out, 1, proto_enc_systems_op(out, SYS_OP_BUILD, 3, 1, ALLOY_DURASTEEL), stdout);
+    fwrite(out, 1, proto_enc_systems_op(out, SYS_OP_REPAIR, SYS_HULL, 0, 0), stdout);
     fwrite(out, 1, proto_enc_manifest(out, manifest, 3), stdout);
     n = proto_enc_asset_header(out, TAG_SHIP, sizeof model, 0, sizeof model);
     fwrite(out, 1, n, stdout);
@@ -73,7 +82,7 @@ int main(int argc, char **argv)
     static uint8_t buf[PROTO_MAX_FRAME];
     static proto_msg_t m;
     unsigned long n = 0, bad = 0, sprites = 0, unloaded = 0, refs = 0, dangling = 0;
-    unsigned long palettes = 0, notices = 0, markets = 0;
+    unsigned long palettes = 0, notices = 0, markets = 0, tokens = 0, systems = 0;
     if (argc > 1 && strcmp(argv[1], "--enc") == 0)
         return encode_all();
     if (!sprites_open()) { printf("sprite pool AppVar not created\n"); return 2; }
@@ -100,8 +109,18 @@ int main(int argc, char **argv)
                        m.u.market.station, m.u.market.count,
                        (unsigned long)m.u.market.cargo_kg, (unsigned long)m.u.market.hold_kg,
                        m.u.market.text);
+        } else if (m.type == MSG_SYSTEMS) {
+            systems++;
+            printf("SYSTEMS flags 0x%02x: %u row(s), plates %u/%u/%u, job %u (%u s), \"%s\"\n",
+                   m.u.systems.flags, m.u.systems.count, m.u.systems.plates[0],
+                   m.u.systems.plates[1], m.u.systems.plates[2], m.u.systems.job,
+                   m.u.systems.job_left, m.u.systems.text);
         } else if (m.type == MSG_PALETTE) {
             palettes++;
+        } else if (m.type == MSG_TOKENS) {
+            tokens++;
+            printf("TOKENS: session %u bytes, refresh %u bytes\n", SESSION_TOKEN_LEN,
+                   m.u.tokens.rlen);
         } else if (m.type == MSG_NOTICE) {
             notices++;
             printf("NOTICE \"%s\": %u chars\n", m.u.notice.title, m.u.notice.len);
@@ -135,5 +154,5 @@ int main(int argc, char **argv)
     printf("%lu frames, %lu not OK; %lu sprites (%lu rejected), %lu sprite ops "
            "(%lu unloaded), %lu blits, %lu palettes, %lu notices\n", n, bad, sprites,
            unloaded, refs, dangling, blits, palettes, notices);
-    return bad || unloaded || dangling || !palettes || !markets ? 1 : 0;
+    return bad || unloaded || dangling || !palettes || !markets || !tokens || !systems ? 1 : 0;
 }
