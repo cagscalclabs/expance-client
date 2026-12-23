@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        21
+#define PROTO_MINOR        22
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -373,7 +373,12 @@ typedef struct {
     uint8_t        target_hull;
     uint32_t       credits;
     uint8_t        flags2;         /* STF2_* */
+    uint8_t        grav;           /* pull, % of the drive's tolerance (0 none) (1.22) */
+    uint8_t        grav_dir;       /* its chart angle */
+    uint8_t        grav_flat;      /* 0..100 of it in the chart's plane */
 } msg_status_t;
+#define GRAV_YELLOW 66             /* grav from here: yellow line, ... */
+#define GRAV_RED    90             /* ... red, and the HUD's "Gravity!" */
 
 typedef struct {
     uint8_t  kind;

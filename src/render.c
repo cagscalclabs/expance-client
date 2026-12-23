@@ -1087,6 +1087,10 @@ static const char *status_word(uint32_t now, uint8_t *color)
         *color = (now & 256) ? C_YELLOW : C_ORANGE;
         return "Fire at will";
     }
+    if (world.st.grav >= GRAV_RED) {
+        *color = (now & 256) ? C_RED : C_ORANGE;
+        return "Gravity!";
+    }
     if (f & STF_BROWNOUT) {
         *color = (now & 256) ? C_RED : C_ORANGE;
         return "Low power";
@@ -1259,7 +1263,7 @@ static void draw_overlays(uint32_t now)
         if (now & 512)
             text_center("Low power - [trace] to shed load", 44, C_ORANGE);
     } else if (world.st.flags & STF_DOCKED) {
-        text_center("Docked - [y=] supplies  [window] refit", 60, C_CYAN);
+        text_center("Docked - [y=] station", 60, C_CYAN);
     }
     if (world.alert_ms && (uint32_t)(now - world.alert_ms) < 4000u && (now & 256)) {
         text_center(world.alert_text, 30, C_RED);
@@ -2128,6 +2132,21 @@ static void chart_body(const body_t *b, uint8_t i, float scale, bool sel, bool c
     }
 }
 
+/* The pull on the ship: a line toward it, coloured by its share of what
+ * the drive holds (none when there is no meaningful gravity). */
+static void chart_gravity(void)
+{
+    uint8_t g = world.st.grav, a = (uint8_t)(0u - world.st.grav_dir);
+    int len = 14 + (int)world.st.grav_flat * 30 / 100;
+    int x = CH_CX + ((icos8(a) * len) >> 7), y = CH_CY + ((isin8(a) * len) >> 7);
+    if (!g)
+        return;
+    gfx_SetColor(g >= GRAV_RED ? C_RED : g >= GRAV_YELLOW ? C_YELLOW : C_GREEN);
+    gfx_Line(CH_CX, CH_CY, x, y);
+    gfx_Line(CH_CX + 1, CH_CY, x + 1, y);
+    gfx_FillCircle(x, y, 2);
+}
+
 static void chart_ship(void)
 {
     /* nose along the chart heading; screen y points down */
@@ -2364,6 +2383,7 @@ static void render_chart(const map_view_t *mv, uint32_t now)
                    world.course_set && world.course_sx == world.sx &&
                    world.course_sy == world.sy && world.course_body == i, now);
     chart_contacts(scale, mv->tactical, mv->ship);
+    chart_gravity();
     chart_ship();
     gfx_SetClipRegion(0, 0, 320, 240);
 

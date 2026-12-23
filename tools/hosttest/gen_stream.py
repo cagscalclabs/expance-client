@@ -9,7 +9,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, os.environ["EXPANCE_SERVER_DIR"])
 sys.path.insert(0, str(HERE.parent))
-from expance_server import panel as PN, protocol as P, ships as SH, session as SS  # noqa: E402
+from expance_server import panel as PN, physics as PH, protocol as P, ships as SH, session as SS  # noqa: E402
 from expance_server.galaxy import LS, SECTOR_HALF, Galaxy  # noqa: E402
 from expance_server.sim import Sim  # noqa: E402
 from expance_server.protocol import Controls  # noqa: E402
@@ -110,6 +110,35 @@ for _ in range(3):
     tick()
 assert not s.blackout
 del sim.ships[_v.id]
+
+# gravity on the sensors (STATUS grav, 1.22): by the sector's heaviest
+# planet, where its pull is about a third of what the drive holds (a green
+# line); with the power gone it cannot hold anything (255: red, a warning)
+_info = sim.galaxy.sector(s.sx, s.sy)
+_pl = max((i for i in _info.massive if _info.bodies[i].kind == P.BodyKind.PLANET),
+          key=lambda i: _info.bodies[i].mass)
+_e = sim.body_pos(_info, _pl)
+_r = max(2.0 * _info.bodies[_pl].radius,
+         (PH.G * _info.bodies[_pl].mass / (0.3 * sim._accel(s))) ** 0.5)
+s.pos, s.vel, s.fall = (_e[0] + _r, _e[1], _e[2]), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+s.set_speed, s.course, s.orbit = 0.0, None, None
+s.ref = sim.frame_at(s.sx, s.sy, s.pos)
+for _ in range(3):
+    tick()
+assert 0 < sim._grav_status(s)[0] < 66, sim._grav_status(s)
+for m in _gens:
+    m.hp = 0.0
+s.capacitor = 0.0
+for _ in range(3):
+    tick()
+assert sim._grav_status(s)[0] >= 90
+for m, hp in zip(_gens, _hp):
+    m.hp = hp
+s.capacitor = s.hull.stats.capacitor
+s.vel, s.fall = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+for _ in range(3):
+    tick()
+assert not s.blackout
 
 # [y=] at the station: PANEL screens (in space: the station screen for
 # empty space; docked: the tabs, a cart filled and bought, the hold)

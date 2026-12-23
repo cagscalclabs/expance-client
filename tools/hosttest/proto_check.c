@@ -104,7 +104,7 @@ int main(int argc, char **argv)
     static proto_msg_t m;
     unsigned long n = 0, bad = 0, sprites = 0, unloaded = 0, refs = 0, dangling = 0;
     unsigned long chats = 0, palettes = 0, notices = 0, panels = 0, tokens = 0, systems = 0;
-    unsigned long parts = 0, parts_frames = 0, blackouts = 0, salvos = 0;
+    unsigned long parts = 0, parts_frames = 0, blackouts = 0, salvos = 0, gravs = 0, reds = 0;
     unsigned parts_seen = 0;
     if (argc > 1 && strcmp(argv[1], "--enc") == 0)
         return encode_all();
@@ -165,6 +165,12 @@ int main(int argc, char **argv)
         } else if (m.type == MSG_STATUS) {
             blackouts += (m.u.status.flags2 & STF2_BLACKOUT) != 0;
             salvos += (m.u.status.flags2 & STF2_SALVO) != 0;
+            gravs += m.u.status.grav != 0;
+            reds += m.u.status.grav >= GRAV_RED;
+            if (m.u.status.grav_flat > 100) {
+                printf("STATUS: grav_flat %u\n", m.u.status.grav_flat);
+                return 1;
+            }
         } else if (m.type == MSG_PART) {
             const msg_part_t *pt = &m.u.part;
             uint8_t i;
@@ -248,8 +254,8 @@ int main(int argc, char **argv)
     }
     printf("%lu frames, %lu not OK; %lu sprites (%lu rejected), %lu sprite ops "
            "(%lu unloaded), %lu blits, %lu palettes, %lu notices; STATUS: %lu blacked out, "
-           "%lu firing at will\n", n, bad, sprites, unloaded, refs, dangling, blits, palettes,
-           notices, blackouts, salvos);
+           "%lu firing at will, %lu with gravity (%lu red)\n", n, bad, sprites, unloaded, refs,
+           dangling, blits, palettes, notices, blackouts, salvos, gravs, reds);
     return bad || unloaded || dangling || chats != 3 || !palettes || !panels || !tokens || !systems ||
-           !parts || !parts_frames || !blackouts || !salvos ? 1 : 0;
+           !parts || !parts_frames || !blackouts || !salvos || !gravs || !reds ? 1 : 0;
 }
