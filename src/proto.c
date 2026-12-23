@@ -392,35 +392,42 @@ static void dec_design_result(reader_t *r, msg_design_result_t *m)
     rd_str(r, m->text, PROTO_TEXT_MAX);
 }
 
-static proto_result_t dec_market(reader_t *r, msg_market_t *m)
+static proto_result_t dec_panel(reader_t *r, msg_panel_t *m)
 {
     uint8_t i, n;
-    m->station = rd_u8(r);
-    m->credits = rd_u32(r);
-    m->hold_kg = rd_u32(r);
-    m->cargo_kg = rd_u32(r);
+    m->panel = rd_u8(r);
+    m->tab = rd_u8(r);
     n = rd_u8(r);
-    if (r->bad || n > MARKET_WIRE_MAX)
+    if (r->bad || n > PANEL_TABS_MAX)
         return PROTO_MALFORMED;
-    m->count = 0;
+    m->ntabs = n;
+    for (i = 0; i < n; i++)
+        rd_str(r, m->tabs[i], PANEL_TAB_LEN);
+    m->sel = rd_u8(r);
+    m->flags = rd_u8(r);
+    rd_str(r, m->title, sizeof m->title - 1);
+    rd_str(r, m->corner, sizeof m->corner - 1);
+    rd_str(r, m->info, sizeof m->info - 1);
+    n = rd_u8(r);
+    if (r->bad || n > PANEL_COLS_MAX)
+        return PROTO_MALFORMED;
+    m->ncols = n;
+    for (i = 0; i < n; i++)
+        m->cols[i] = rd_u8(r);
+    rd_str(r, m->heads, sizeof m->heads - 1);
+    m->total = rd_u8(r);
+    m->first = rd_u8(r);
+    n = rd_u8(r);
+    if (r->bad || n > PANEL_ROWS_MAX)
+        return PROTO_MALFORMED;
+    m->nrows = n;
     for (i = 0; i < n; i++) {
-        market_item_t tmp, *it = m->count < MARKET_MAX ? &m->items[m->count] : &tmp;
-        it->item = rd_u8(r);
-        rd_str(r, it->name, PART_NAME_MAX);
-        it->mass_kg = rd_u16(r);
-        it->price = rd_u16(r);
-        it->sell = rd_u16(r);
-        it->have = rd_u16(r);
-        it->max_buy = rd_u16(r);
-        it->cat = rd_u8(r);
-        if (r->bad)
-            return PROTO_MALFORMED;
-        if (it->cat >= MCAT_COUNT)
-            it->cat = 0;              /* unknown: shown without a heading */
-        if (it != &tmp && ((it->mass_kg && it->price) || it->item == MARKET_PRACTICE))
-            m->count++;           /* a massless or free item is not trusted (bar practice) */
+        m->rows[i].flags = rd_u8(r);
+        rd_str(r, m->rows[i].cells, PANEL_CELL_MAX);
     }
-    rd_str(r, m->text, MARKET_TEXT_MAX);
+    rd_str(r, m->detail, sizeof m->detail - 1);
+    rd_str(r, m->note, sizeof m->note - 1);
+    rd_str(r, m->keys, sizeof m->keys - 1);
     return r->bad ? PROTO_MALFORMED : PROTO_OK;
 }
 
@@ -647,8 +654,8 @@ proto_result_t proto_decode(uint8_t type, const uint8_t *payload,
                 return PROTO_MALFORMED;
         return PROTO_OK;
     }
-    case MSG_MARKET:
-        return dec_market(&r, &out->u.market);
+    case MSG_PANEL:
+        return dec_panel(&r, &out->u.panel);
     case MSG_SYSTEMS:
         return dec_systems(&r, &out->u.systems);
     case MSG_PART:
@@ -976,14 +983,27 @@ uint8_t proto_enc_course(uint8_t *out, uint8_t sx, uint8_t sy, uint8_t body)
     return 6;
 }
 
-uint8_t proto_enc_trade(uint8_t *out, uint8_t item, int16_t count)
+uint8_t proto_enc_panel_op(uint8_t *out, uint8_t panel, uint8_t tab, uint8_t row, uint8_t key,
+                           const char *text)
 {
-    uint8_t *p = frame_begin(out, MSG_TRADE, 3);
-    p[0] = item;
-    p[1] = (uint8_t)((uint16_t)count & 0xFF);
-    p[2] = (uint8_t)((uint16_t)count >> 8);
-    return 6;
+    size_t n = text ? strlen(text) : 0, i;
+    uint8_t *p;
+    if (n > PANEL_TEXT_MAX)
+        return 0;
+    for (i = 0; i < n; i++)
+        if (!proto_char_ok(text[i]))
+            return 0;
+    p = frame_begin(out, MSG_PANEL_OP, (uint16_t)(5u + n));
+    p[0] = panel;
+    p[1] = tab;
+    p[2] = row;
+    p[3] = key;
+    p[4] = (uint8_t)n;
+    if (n)
+        memcpy(p + 5, text, n);
+    return (uint8_t)(PROTO_HDR_LEN + 6u + n);
 }
+_Static_assert(PROTO_HDR_LEN + 6u + PANEL_TEXT_MAX <= PROTO_ENC_MAX, "PANEL_OP fits PROTO_ENC_MAX");
 
 uint8_t proto_enc_target(uint8_t *out, uint16_t id, uint8_t flags)
 {

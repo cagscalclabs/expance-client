@@ -9,7 +9,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, os.environ["EXPANCE_SERVER_DIR"])
 sys.path.insert(0, str(HERE.parent))
-from expance_server import protocol as P, ships as SH, session as SS  # noqa: E402
+from expance_server import panel as PN, protocol as P, ships as SH, session as SS  # noqa: E402
 from expance_server.galaxy import LS, SECTOR_HALF, Galaxy  # noqa: E402
 from expance_server.sim import Sim  # noqa: E402
 from expance_server.protocol import Controls  # noqa: E402
@@ -111,18 +111,36 @@ for _ in range(3):
 assert not s.blackout
 del sim.ships[_v.id]
 
-# dock and trade at the station: MARKET answers (refused in space, then buys)
-out.write(P.encode(sim.trade(pid, 1, 5)))
+# [y=] at the station: PANEL screens (in space: the station screen for
+# empty space; docked: the tabs, a cart filled and bought, the hold)
+def panel(key, tab=0, row=0, text="", which=P.PanelId.STATION):
+    r = sim.panel_op(pid, P.PanelOp(which, tab, row, key, text))
+    if r is not None:
+        out.write(P.encode(r))
+    return r
 s = sim.ships[pid]
+out.write(P.encode(PN.space_panel(sim, s)))
+panel(P.PanelKey.OPEN, which=P.PanelId.CARGO)
 _info, _idx, _station = sim.galaxy.nearest_station(s.sx, s.sy)
-s.pos = (_station.pos[0] + _station.radius + 100, _station.pos[1], _station.pos[2])
+_at = sim.body_pos(_info, _idx)              # (where it has moved to by now)
+s.pos = (_at[0] + _station.radius + 100, _at[1], _at[2])
 s.vel, s.set_speed, s.course = (0.0, 0.0, 0.0), 0.0, None
 sim.action(pid, P.Action.DOCK_ORBIT)        # [y=]: dock
 tick()
-for item, n in ((0, 0), (1, 5), (1, -2), (1, 30000), (7, 1)):
-    out.write(P.encode(sim.trade(pid, item, n)))
+assert s.docked == _idx
+_p = panel(P.PanelKey.OPEN, 0xFF)
+_r = next(i for i, r in enumerate(PN._rows(sim, pid)) if r.cells.startswith("Homing rocket"))
+for _ in range(5):
+    panel(P.PanelKey.ADD, 0, _r)
+panel(P.PanelKey.SUB, 0, _r)
+panel(P.PanelKey.ENTER, 0, _r)                  # bought 4
+for _i in range(0, len(PN._rows(sim, pid)), 3):
+    panel(P.PanelKey.SELECT, 0, _i)             # scrolled through
+for _t in (1, 2, 3):
+    panel(P.PanelKey.TAB, _t)
+panel(P.PanelKey.ENTER, 3, 0)                   # Refit: open the shipyard
+panel(P.PanelKey.CLOSE)
 # [window] systems: buy plates, rebuild a part (docked: 4x), stop, repair refused docked
-out.write(P.encode(sim.trade(pid, SH.ItemId.DURASTEEL, 1)))     # salvage only: refused
 s.cargo.clear()
 s.cargo.update({SH.ItemId.STEEL: 3, SH.ItemId.TITANIUM: 100, SH.ItemId.DURASTEEL: 1})
 _fight, sim.players[pid].fight = sim.players[pid].fight, None

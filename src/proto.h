@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        19
+#define PROTO_MINOR        21
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -65,6 +65,7 @@
 #define TARGET_FOLLOW      0x02   /* ... or follow it (sensors above 50 %) */
 #define MSG_SYSTEMS_OP     0x19
 #define MSG_CHAT_SEND      0x1A
+#define MSG_PANEL_OP       0x1B
 #define MSG_DESIGN         0x20
 #define MSG_ASSET          0x21
 #define MSG_ASSET_MANIFEST 0x22
@@ -134,6 +135,7 @@
 #define MSG_MARKET         0xA5
 #define MSG_SYSTEMS        0xA6
 #define MSG_PART           0xA7
+#define MSG_PANEL          0xA8
 
 /* REJECT reasons */
 #define REJECT_BAD_VERSION 1
@@ -145,12 +147,13 @@
 
 #define WELCOME_HAS_DESIGN 0x01
 
-/* static body kinds */
+/* body kinds (unknown kinds draw as nothing and are named "?") */
 #define BODY_STAR          1
 #define BODY_PLANET        2
 #define BODY_STATION       3
 #define BODY_ASTEROIDS     4
 #define BODY_NEBULA        5
+#define BODY_BLACKHOLE     6
 #define BODY_BYTES         17     /* u8 kind, fix32 x y z, u32 radius_km (then str name) */
 #define BODY_NAME_MAX      12     /* SECTOR body name, chars ("" = name it by kind) */
 
@@ -161,6 +164,7 @@
 #define CK_ROCKET          4
 #define CK_STATION         6
 #define CK_CACHE           7   /* credits left by a destroyed Vex: fly through */
+#define CK_STARBASE        8   /* a player's station (targetable) */
 
 /* STATUS flags */
 #define STF_WARPING        0x01
@@ -206,6 +210,8 @@
 #define WD_ENGINE          2
 #define WD_AUTOPILOT       3
 #define WD_RIM             4
+#define WD_GRAVITY         5
+#define WD_HEAT            6
 
 /* EVENT HIT damage flags (b >> 8) */
 #define DK_THERMAL         0x01
@@ -460,34 +466,55 @@ typedef struct {
     char    text[PROTO_TEXT_MAX + 1];
 } msg_asset_result_t;
 
-/* MARKET: the docked station's supplies (the client keeps MARKET_MAX). */
-#define MARKET_MAX       24
-#define MARKET_WIRE_MAX  24
-#define MARKET_TEXT_MAX  60
-#define STATION_NONE     0xFF
+/* PANEL: a list screen the server lays out (station Buy / Sell / Store /
+ * Refit / Station, the cargo hold, founding a station). Rows are a window
+ * (first .. first + nrows - 1) of `total`; cells are '|'-separated, drawn
+ * at cols[] (x / 2; cell 0 at the left, 0 = right-aligned). */
+#define PANEL_TABS_MAX   6
+#define PANEL_TAB_LEN    10
+#define PANEL_ROWS_MAX   16
+#define PANEL_COLS_MAX   4
+#define PANEL_CELL_MAX   40
+#define PANEL_NONE       0
+#define PANEL_STATION    1
+#define PANEL_CARGO      2
+#define PANEL_SPACE      3
+#define PK_OPEN          0
+#define PK_SELECT        1
+#define PK_TAB           2
+#define PK_ADD           3
+#define PK_SUB           4
+#define PK_ENTER         5
+#define PK_DEL           6
+#define PK_SECOND        7
+#define PK_TEXT          8
+#define PK_CLOSE         9
+#define PANEL_F_SEL      0x01
+#define PANEL_F_REFIT    0x02   /* open the shipyard */
+#define PANEL_F_SHOW     0x04   /* show it now ([y=] in space) */
+#define PROW_HEAD        0x01
+#define PROW_DIM         0x02
+#define PROW_GOOD        0x04
+#define PROW_WARN        0x08
+#define PROW_TEXT        0x10   /* ENTER types a line for it */
+#define PANEL_TEXT_MAX   16
 
 typedef struct {
-    uint8_t  item;
-    char     name[PART_NAME_MAX + 1];
-    uint16_t mass_kg, price, sell, have, max_buy;
-    uint8_t  cat;             /* MCAT_* (rows come sorted by it) */
-} market_item_t;
-#define MCAT_MATERIALS  1
-#define MCAT_MODULES    2
-#define MCAT_AMMO       3
-#define MCAT_UPGRADES   4
-#define MCAT_SERVICES   5
-#define MCAT_COUNT      6     /* 1..5, 0 unused */
-#define MARKET_MODULE 0x80   /* item id 0x80 | part: a module fitted on the spot */
-#define MARKET_PRACTICE 0xF0 /* book (buy) / cancel (sell) a practice drone: free */
+    uint8_t flags;
+    char    cells[PANEL_CELL_MAX + 1];
+} panel_row_t;
 
 typedef struct {
-    uint8_t       station;        /* STATION_NONE = not docked */
-    uint32_t      credits, hold_kg, cargo_kg;
-    uint8_t       count;
-    market_item_t items[MARKET_MAX];
-    char          text[MARKET_TEXT_MAX + 1];
-} msg_market_t;
+    uint8_t     panel, tab, ntabs;
+    char        tabs[PANEL_TABS_MAX][PANEL_TAB_LEN + 1];
+    uint8_t     sel, flags;
+    char        title[27], corner[19], info[53];
+    uint8_t     ncols, cols[PANEL_COLS_MAX];
+    char        heads[53];
+    uint8_t     total, first, nrows;
+    panel_row_t rows[PANEL_ROWS_MAX];
+    char        detail[105], note[53], keys[121];
+} msg_panel_t;
 
 /* SYSTEMS: every part's alloy and health and the workshop job. */
 #define SYSTEMS_MAX      24
@@ -620,7 +647,7 @@ typedef struct {
         msg_sprite_t        sprite;
         msg_palette_t       palette;
         msg_notice_t        notice;
-        msg_market_t        market;
+        msg_panel_t         panel;
         msg_systems_t       systems;
         msg_part_t          part;
     } u;
@@ -704,8 +731,9 @@ uint8_t proto_enc_action(uint8_t *out, uint8_t action);
 uint8_t proto_enc_view_ack(uint8_t *out, uint16_t tick);
 uint8_t proto_enc_power_set(uint8_t *out, uint8_t system, uint8_t level);
 uint8_t proto_enc_course(uint8_t *out, uint8_t sx, uint8_t sy, uint8_t body);
-/* TRADE: count > 0 buys, < 0 sells, 0 asks for the MARKET */
-uint8_t proto_enc_trade(uint8_t *out, uint8_t item, int16_t count);
+/* PANEL_OP: a key (PK_*) on PANEL `panel`; text for PK_TEXT (else NULL) */
+uint8_t proto_enc_panel_op(uint8_t *out, uint8_t panel, uint8_t tab, uint8_t row, uint8_t key,
+                           const char *text);
 /* TARGET: lock contact `id` (0 clears); flags TARGET_INTERCEPT / TARGET_FOLLOW. */
 uint8_t proto_enc_target(uint8_t *out, uint16_t id, uint8_t flags);
 /* SYSTEMS_OP: op SYS_OP_*, section (SYS_HULL = hull row), slot, alloy (build;

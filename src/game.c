@@ -151,8 +151,8 @@ static scan_cell_t *scan_slot(uint8_t sx, uint8_t sy)
 
 char *game_body_name(char *dst, uint8_t i, bool short_name)
 {
-    static const char *const names[6] = {"?", "Star", "Planet", "Station",
-                                         "Asteroids", "Nebula"};
+    static const char *const names[7] = {"?", "Star", "Planet", "Station",
+                                         "Asteroids", "Nebula", "Black hole"};
     uint8_t kind, n = 0, j;
     const char *s;
     char *p = dst;
@@ -169,7 +169,7 @@ char *game_body_name(char *dst, uint8_t i, bool short_name)
     for (j = 0; j <= i; j++)
         if (world.bodies[j].kind == kind)
             n++;
-    s = kind <= BODY_NEBULA ? names[kind] : names[0];
+    s = kind <= BODY_BLACKHOLE ? names[kind] : names[0];
     if (short_name && kind == BODY_ASTEROIDS)
         s = "Rocks";
     strcpy(p, s);
@@ -320,6 +320,8 @@ static void apply_event(const msg_event_t *ev, uint32_t now)
         case WD_ENGINE:    game_log(CHAN_SYSTEM, "Dropped out of warp: engine damage!"); break;
         case WD_AUTOPILOT: game_log(CHAN_SYSTEM, "Autopilot: leaving warp"); break;
         case WD_RIM:       game_log(CHAN_SYSTEM, "Dropped out of warp at the rim"); break;
+        case WD_GRAVITY:   game_log(CHAN_SYSTEM, "Dropped out of warp: gravity well"); break;
+        case WD_HEAT:      game_log(CHAN_SYSTEM, "Dropped out of warp: star heat"); break;
         default:           game_log(CHAN_SYSTEM, "Warp disengaged"); break;
         }
         break;
@@ -330,7 +332,7 @@ static void apply_event(const msg_event_t *ev, uint32_t now)
         world.credit_flash_ms = now; /* the server explains it in a MESSAGE */
         break;
     case EV_DOCKED:
-        game_log(CHAN_SYSTEM, "Docked: repairing. [y=] supplies");
+        game_log(CHAN_SYSTEM, "Docked: repairing. [y=] station");
         break;
     case EV_RESPAWN:
         memset(world.hit_flash, 0, sizeof world.hit_flash);
@@ -599,10 +601,10 @@ void game_apply(const proto_msg_t *m, uint32_t now)
         world.part = m->u.part;
         world.have_part = true;
         break;
-    case MSG_MARKET:
-        world.market = m->u.market;
-        world.have_market = true;
-        world.credits = m->u.market.credits;
+    case MSG_PANEL:
+        world.panel = m->u.panel;
+        world.have_panel = true;
+        world.panel_new = true;
         break;
     case MSG_VIEW:
         apply_view(&m->u.view, now);

@@ -3,7 +3,7 @@
  *
  * State machine:
  *   TITLE -> SERVERS -> CONNECT -> HANDSHAKE [sign-in] -> SHIPYARD -> PLAY <-> MAP / POWER /
- *                                                                     MARKET / SYSTEMS
+ *                                                                     PANEL / SYSTEMS
  *                                                            |  (ship lost =
  *                                                            |   overlay until
  *                                                            v   the respawn)
@@ -19,12 +19,13 @@
  * VIEW draw lists it receives plus its own HUD.
  *
  * Flight keys (held): arrows pitch/yaw, 4/6 roll, 2nd fire.
- * One-shot: +/- speed (warp factor in warp), x warp on/off, DEL all
+ * One-shot: +/- speed (warp factor in warp), x warp on/off, [/] all
  * stop, MODE weapon group, ALPHA next target, ZOOM camera 1st/3rd person,
- * GRAPH sector map + sensors (left/right: celestial / tactical), TRACE power
- * management, Y= dock at a station or orbit a planet (again: leave orbit;
- * docked: station supplies), WINDOW systems (repair and alloy rebuilds;
- * not during a fight; WINDOW again there: refit when docked), CLEAR leave.
+ * GRAPH sector map + sensors, TRACE power management, Y= the station key
+ * (dock at a station or orbit a planet; docked: the station's tabs; in
+ * empty space: found a station), WINDOW systems (repair and alloy
+ * rebuilds; not during a fight), CLEAR leave. A key with several screens
+ * opens once; [left]/[right] then cycle its tabs, and +/- change amounts.
  * GRAPH / TRACE again goes back to the view of space.
  */
 #include <stdbool.h>
@@ -74,9 +75,8 @@ typedef enum {
     ST_PLAY,
     ST_MAP,
     ST_POWER,
-    ST_MARKET,
+    ST_PANEL,
     ST_SYSTEMS,
-    ST_HOLD,
     ST_PART,
     ST_NOTICE,
     ST_POPUP,
@@ -681,9 +681,8 @@ static void leave_session(void)
 }
 
 static void go_play(void);
-static void send_trade(uint8_t item, int16_t count);
 static void go_systems(void);
-static app_state_t refit_back = ST_MARKET;   /* where the refit shipyard returns to */
+static void go_panel(uint8_t id);
 
 static void update_shipyard(uint32_t now)
 {
@@ -691,14 +690,9 @@ static void update_shipyard(uint32_t now)
     sy_action_t a = shipyard_update(now);
 
     if (a == SY_QUIT) {
-        if (shipyard.refit) {        /* back to Supplies or Systems */
+        if (shipyard.refit) {        /* back to the station's Refit tab */
             shipyard.refit = false;
-            if (refit_back == ST_SYSTEMS) {
-                go_systems();
-                return;
-            }
-            state = ST_MARKET;
-            send_trade(0, 0);
+            go_panel(PANEL_STATION);
             return;
         }
         leave_session();
@@ -773,39 +767,31 @@ static void send_scan(void)
 static void go_play(void)
 {
     state = ST_PLAY;
+    world.panel_new = false;         /* (a PANEL [y=] asks for comes after this) */
     if (world.have_view)
         world.view_ack_due = true; /* resume full-rate VIEWs at once */
 }
 
-static void send_trade(uint8_t item, int16_t count)
+/* [enter] on the station's Refit tab: the shipyard, rebuilding the ship
+ * where it is docked. */
+static void go_refit(void)
 {
-    uint8_t buf[PROTO_ENC_MAX];
-    send_frame(proto_enc_trade(buf, item, count), buf);
-}
-
-static uint8_t market_sel;
-
-/* [window] while docked: the shipyard, rebuilding the ship where it sits. */
-static void go_refit(app_state_t back)
-{
-    refit_back = back;
     state = ST_SHIPYARD;
     shipyard_enter();
     shipyard.refit = true;
     world.have_result = false;
 }
 
-/* [y=]: docked, the station's Supplies screen; in flight, ask the server
- * to dock at a station or orbit a planet in range (or leave orbit). */
+/* [y=]: docked, the station's tabs; in flight, ask the server to dock at a
+ * station or orbit a planet in range, or leave orbit (with nothing in
+ * range it answers with a PANEL to show: founding a station). */
 static void press_yequ(void)
 {
     if (!(world.st.flags & STF_DOCKED)) {
         send_action(ACT_DOCK_ORBIT);
         return;
     }
-    state = ST_MARKET;
-    world.have_market = false;
-    send_trade(0, 0);                /* ask for the MARKET */
+    go_panel(PANEL_STATION);
 }
 
 static void go_map(void)
@@ -841,8 +827,12 @@ static void update_play(uint32_t now)
     }
     if (input_pressed(1, kb_Yequ)) {
         press_yequ();
-        if (state == ST_MARKET)
+        if (state == ST_PANEL)
             return;
+    }
+    if (world.panel_new && (world.panel.flags & PANEL_F_SHOW)) {
+        go_panel(PANEL_NONE);        /* the server's answer to [y=] in space */
+        return;
     }
     if (input_pressed(1, kb_Mode))
         send_action(ACT_NEXT_WEAPON);
@@ -873,7 +863,7 @@ static void update_play(uint32_t now)
         world.chat_mode = TEXT_UPPER;
         return;
     }
-    if (input_pressed(1, kb_Del))
+    if (input_pressed(6, kb_Div))
         send_action(ACT_ALL_STOP);
     if (input_repeat(6, kb_Add))
         send_action(ACT_SPEED_UP);
@@ -1079,45 +1069,140 @@ static void update_map(uint32_t now)
     render_map(&map, now);
 }
 
-/* [y=] while docked: buy and sell supplies (rockets) at the station. */
-static void update_market(uint32_t now)
+/* ---- PANEL: the screens the server lays out ----------------------------
+ * [y=] docked: the station's tabs (Buy / Sell / Store / Refit, or a
+ * player station's Store / Refit / Station); Systems [left]/[right]: the
+ * hold. [left]/[right] tabs, up/down rows, +/- amounts, [enter] does it
+ * (or, on a text row, types a line), [del] empties / removes. */
+static uint8_t panel_id, panel_sel, panel_len, panel_mode;
+static bool panel_typing;
+static char panel_text[PANEL_TEXT_MAX + 1];
+
+static void send_panel(uint8_t key, uint8_t tab, const char *text)
 {
-    const msg_market_t *mk = &world.market;
-    if (input_pressed(6, kb_Clear) || input_pressed(1, kb_Yequ)) {
-        go_play();
-        return;
+    uint8_t buf[PROTO_ENC_MAX];
+    send_frame(proto_enc_panel_op(buf, panel_id, tab, panel_sel, key, text), buf);
+}
+
+/* id: open it (PANEL_NONE: show the one that just came) */
+static void go_panel(uint8_t id)
+{
+    state = ST_PANEL;
+    panel_typing = false;
+    if (id == PANEL_NONE) {
+        panel_id = world.panel.panel;
+        return;                      /* world.panel_new: picked up below */
     }
-    if (input_pressed(1, kb_Window)) {  /* refit the docked ship */
-        go_refit(ST_MARKET);
-        return;
+    panel_id = id;
+    panel_sel = 0;
+    world.have_panel = false;
+    send_panel(PK_OPEN, 0, NULL);
+}
+
+static const panel_row_t *panel_row(uint8_t i)
+{
+    const msg_panel_t *pn = &world.panel;
+    return i >= pn->first && i < pn->first + pn->nrows ? &pn->rows[i - pn->first] : NULL;
+}
+
+static void update_panel(uint32_t now)
+{
+    const msg_panel_t *pn = &world.panel;
+    if (world.panel_new) {
+        world.panel_new = false;
+        panel_sel = pn->sel;
+        if (pn->flags & PANEL_F_REFIT) {
+            go_refit();
+            return;
+        }
     }
-    if (world.have_market && mk->count) {
-        const market_item_t *it;
-        if (market_sel >= mk->count)
-            market_sel = (uint8_t)(mk->count - 1);
-        if (input_repeat(7, kb_Up) && market_sel > 0)
-            market_sel--;
-        if (input_repeat(7, kb_Down) && market_sel + 1 < mk->count)
-            market_sel++;
-        it = &mk->items[market_sel];
-        if (input_repeat(7, kb_Right))
-            send_trade(it->item, 1);
-        else if (input_repeat(7, kb_Left))
-            send_trade(it->item, -1);
-        else if (input_pressed(6, kb_Enter))
-            send_trade(it->item, (int16_t)(it->max_buy ? (it->max_buy > 0x7FFF ? 0x7FFF
-                                                         : it->max_buy) : 1));
-        else if (input_pressed(1, kb_Del) && it->have)
-            send_trade(it->item, (int16_t)-(int16_t)(it->have > 0x7FFF ? 0x7FFF : it->have));
+    if (panel_typing) {              /* a line for a text row (a name, a callsign) */
+        char c;
+        if (input_pressed(6, kb_Clear)) {
+            panel_typing = false;
+        } else if (input_pressed(2, kb_Alpha)) {
+            panel_mode = panel_mode == TEXT_UPPER ? TEXT_LOWER
+                       : panel_mode == TEXT_LOWER ? TEXT_SYMBOLS : TEXT_UPPER;
+        } else if (input_repeat(1, kb_Del)) {
+            if (panel_len)
+                panel_text[--panel_len] = '\0';
+        } else if (input_pressed(6, kb_Enter)) {
+            panel_typing = false;
+            if (panel_len)
+                send_panel(PK_TEXT, pn->tab, panel_text);
+        } else if ((c = input_typed_char(panel_mode)) != 0 && panel_len < PANEL_TEXT_MAX
+                   && proto_char_ok(c) && (c != ' ' || panel_len)) {
+            panel_text[panel_len++] = c;
+            panel_text[panel_len] = '\0';
+        }
+    } else if (input_pressed(6, kb_Clear) ||
+               (input_pressed(1, kb_Yequ) && panel_id != PANEL_CARGO)) {
+        send_panel(PK_CLOSE, 0, NULL);
+        if (panel_id == PANEL_CARGO)
+            go_systems();
+        else
+            go_play();
+        return;
+    } else if (world.have_panel) {
+        const panel_row_t *r;
+        uint8_t i = panel_sel;
+        if (input_pressed(7, kb_Left) || input_pressed(7, kb_Right)) {
+            uint8_t t = pn->tab;
+            if (input_pressed(7, kb_Left))
+                t = t ? (uint8_t)(t - 1) : (uint8_t)(pn->ntabs - 1);
+            else
+                t = t + 1 < pn->ntabs ? (uint8_t)(t + 1) : 0;
+            if (panel_id == PANEL_CARGO && t == 0) {   /* Systems | Cargo */
+                send_panel(PK_CLOSE, 0, NULL);
+                go_systems();
+                return;
+            }
+            if (t != pn->tab) {
+                panel_sel = 0;
+                send_panel(PK_TAB, t, NULL);
+            }
+        }
+        if (input_repeat(7, kb_Up) || input_repeat(7, kb_Down)) {
+            bool down = input_repeat(7, kb_Down);
+            while (down ? i + 1 < pn->total : i > 0) {
+                i = down ? (uint8_t)(i + 1) : (uint8_t)(i - 1);
+                r = panel_row(i);
+                if (!r || !(r->flags & PROW_HEAD))
+                    break;
+            }
+            r = panel_row(i);
+            if (i != panel_sel && !(r && (r->flags & PROW_HEAD))) {
+                panel_sel = i;
+                send_panel(PK_SELECT, pn->tab, NULL);
+            }
+        }
+        r = panel_row(panel_sel);
+        if (input_repeat(6, kb_Add))
+            send_panel(PK_ADD, pn->tab, NULL);
+        else if (input_repeat(6, kb_Sub))
+            send_panel(PK_SUB, pn->tab, NULL);
+        else if (input_pressed(6, kb_Enter)) {
+            if (r && (r->flags & PROW_TEXT)) {
+                panel_typing = true;
+                panel_len = 0;
+                panel_text[0] = '\0';
+                panel_mode = TEXT_UPPER;
+            } else {
+                send_panel(PK_ENTER, pn->tab, NULL);
+            }
+        } else if (input_pressed(1, kb_Del))
+            send_panel(PK_DEL, pn->tab, NULL);
+        else if (input_pressed(1, kb_2nd))
+            send_panel(PK_SECOND, pn->tab, NULL);
     }
     if (!session_tick(now, 0, true, false))
         return;
-    if (!(world.st.flags & STF_DOCKED) && world.have_status) {
+    if (panel_id == PANEL_STATION && !(world.st.flags & STF_DOCKED) && world.have_status) {
         go_play();                   /* undocked (or destroyed) underneath */
         return;
     }
     game_age_effects();
-    render_market(market_sel, now);
+    render_panel(panel_sel, panel_typing ? panel_text : NULL, now);
 }
 
 /* ---- [window] systems: the ship's workshop ------------------------------ */
@@ -1143,12 +1228,12 @@ static void go_systems(void)
 }
 
 static void go_part(uint8_t section, uint8_t slot);
-static void go_hold(void);
 
-/* Up/down pick a row (the hull, then each part); left/right the alloy to
- * rebuild it in; ENTER repairs, 2nd rebuilds, DEL stops the current job,
- * STAT opens the part's stats, + fits a hardpoint kit to its section. Jobs
- * queue on the server and run in the background. */
+/* Up/down pick a row (the hull, then each part); +/- the alloy to rebuild
+ * it in; ENTER repairs, 2nd rebuilds, DEL stops the current job, STAT
+ * opens the part's stats, ALPHA fits a hardpoint kit to its section;
+ * left/right: the Cargo tab. Jobs queue on the server and run in the
+ * background. */
 static void update_systems(uint32_t now)
 {
     const msg_systems_t *sy = &world.systems;
@@ -1157,14 +1242,11 @@ static void update_systems(uint32_t now)
         return;
     }
     if (input_pressed(1, kb_Window)) {
-        if (world.st.flags & STF_DOCKED)
-            go_refit(ST_SYSTEMS);
-        else
-            go_play();
+        go_play();
         return;
     }
-    if (input_pressed(2, kb_Alpha)) {
-        go_hold();
+    if (input_pressed(7, kb_Left) || input_pressed(7, kb_Right)) {
+        go_panel(PANEL_CARGO);       /* Systems | Cargo */
         return;
     }
     if (world.have_systems) {
@@ -1190,9 +1272,9 @@ static void update_systems(uint32_t now)
             slot = x->slot;
             cur = x->alloy;
         }
-        if (input_pressed(7, kb_Left) && sys_alloy > 0)
+        if (input_pressed(6, kb_Sub) && sys_alloy > 0)
             sys_alloy--;
-        if (input_pressed(7, kb_Right) && sys_alloy + 1 < ALLOY_COUNT)
+        if (input_pressed(6, kb_Add) && sys_alloy + 1 < ALLOY_COUNT)
             sys_alloy++;
         if (sys_alloy <= cur)        /* only a better alloy */
             sys_alloy = cur + 1 < ALLOY_COUNT ? (uint8_t)(cur + 1) : cur;
@@ -1202,7 +1284,7 @@ static void update_systems(uint32_t now)
             send_systems(SYS_OP_BUILD, sec, slot, sys_alloy);
         else if (input_pressed(1, kb_Del) && sy->job)
             send_systems(SYS_OP_STOP, 0, 0, 0);
-        else if (input_pressed(6, kb_Add) && sec != SYS_HULL)
+        else if (input_pressed(2, kb_Alpha) && sec != SYS_HULL)
             send_systems(SYS_OP_HARDPOINT, sec, 0, 0);
         else if (input_pressed(4, kb_Stat) && sec != SYS_HULL) {
             go_part(sec, slot);
@@ -1215,49 +1297,6 @@ static void update_systems(uint32_t now)
         return;
     game_age_effects();
     render_systems(sys_sel, sys_alloy, now);
-}
-
-/* ---- [alpha] on Systems: the cargo hold, docked or in space ------------- */
-
-#define HOLD_POLL_MS 2000u
-
-static uint8_t hold_sel;
-static uint32_t hold_polled;
-
-static void go_hold(void)
-{
-    state = ST_HOLD;
-    world.have_market = false;
-    send_trade(0, 0);                /* MARKET: in space, just the hold */
-    hold_polled = now_ms();
-}
-
-static void update_hold(uint32_t now)
-{
-    uint8_t n;
-    if (input_pressed(6, kb_Clear) || input_pressed(2, kb_Alpha)) {
-        go_systems();
-        return;
-    }
-    if (input_pressed(1, kb_Yequ) && (world.st.flags & STF_DOCKED)) {
-        press_yequ();                /* the station's Supplies screen */
-        return;
-    }
-    n = hold_count();
-    if (hold_sel >= n)
-        hold_sel = n ? (uint8_t)(n - 1) : 0;
-    if (input_repeat(7, kb_Up) && hold_sel > 0)
-        hold_sel--;
-    if (input_repeat(7, kb_Down) && hold_sel + 1 < n)
-        hold_sel++;
-    if ((uint32_t)(now - hold_polled) >= HOLD_POLL_MS) {
-        send_trade(0, 0);            /* the hold changes as launchers load */
-        hold_polled = now;
-    }
-    if (!session_tick(now, 0, true, false))
-        return;
-    game_age_effects();
-    render_hold(hold_sel, now);
 }
 
 /* ---- [stat] on Systems: a part's stats, upgrades and rounds -------- */
@@ -1329,9 +1368,9 @@ static void update_power(uint32_t now)
         power_sel++;
     if (power_sel != SYS_LIFE) {
         uint8_t lv = power_level(power_sel);
-        if (input_repeat(7, kb_Left) && lv > 0)
+        if (input_repeat(6, kb_Sub) && lv > 0)
             send_power(power_sel, (uint8_t)(lv - 1));
-        if (input_repeat(7, kb_Right) && lv < LEVEL_MAX)
+        if (input_repeat(6, kb_Add) && lv < LEVEL_MAX)
             send_power(power_sel, (uint8_t)(lv + 1));
     }
     if (input_pressed(6, kb_Enter)) {
@@ -1340,7 +1379,7 @@ static void update_power(uint32_t now)
             if (power_level(sys) != LEVEL_MAX)
                 send_power(sys, LEVEL_MAX);
     }
-    if (input_pressed(1, kb_Del))
+    if (input_pressed(6, kb_Div))
         send_action(ACT_ALL_STOP);
     if (!session_tick(now, 0, true, false))
         return;
@@ -1426,7 +1465,7 @@ static void update_popup(uint32_t now)
 static bool in_session(app_state_t s)
 {
     return s == ST_SHIPYARD || s == ST_PLAY || s == ST_MAP || s == ST_POWER ||
-           s == ST_MARKET || s == ST_SYSTEMS || s == ST_HOLD || s == ST_PART ||
+           s == ST_PANEL || s == ST_SYSTEMS || s == ST_PART ||
            s == ST_CHAT;
 }
 
@@ -1531,9 +1570,8 @@ int main(void)
         case ST_PLAY:      update_play(now); break;
         case ST_MAP:       update_map(now); break;
         case ST_POWER:     update_power(now); break;
-        case ST_MARKET:    update_market(now); break;
+        case ST_PANEL:     update_panel(now); break;
         case ST_SYSTEMS:   update_systems(now); break;
-        case ST_HOLD:      update_hold(now); break;
         case ST_PART:      update_part(now); break;
         case ST_NOTICE:    update_notice(); break;
         case ST_POPUP:     update_popup(now); break;

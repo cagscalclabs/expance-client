@@ -66,9 +66,9 @@ void render_map(const map_view_t *mv, uint32_t now);
 /* [trace] screen: generator, capacitor and per-system power levels. */
 void render_power(uint8_t sel, uint32_t now);
 /* Station supplies (MARKET) with item `sel` highlighted. */
-void render_market(uint8_t sel, uint32_t now);
-void render_hold(uint8_t sel, uint32_t now);
-uint8_t hold_count(void);   /* rows render_hold lists */
+/* PANEL: sel the row picked (absolute); typing: the line being typed for a
+ * text row, or NULL */
+void render_panel(uint8_t sel, const char *typing, uint32_t now);
 /* [window] Systems: row 0 the hull, row i the part systems.rows[i - 1]. */
 void render_systems(uint8_t sel, uint8_t alloy, uint32_t now);
 /* [stat] on Systems: world.part; sel picks an upgrade (0..nups-1) or a round. */

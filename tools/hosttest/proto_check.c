@@ -61,8 +61,11 @@ static int encode_all(void)
     fwrite(out, 1, proto_enc_power_set(out, SYS_SHIELDS, 4), stdout);
     fwrite(out, 1, proto_enc_course(out, 129, 127, COURSE_CENTRE), stdout);
     fwrite(out, 1, proto_enc_course(out, 3, 250, 2), stdout);
-    fwrite(out, 1, proto_enc_trade(out, 1, 12), stdout);
-    fwrite(out, 1, proto_enc_trade(out, 1, -300), stdout);
+    fwrite(out, 1, proto_enc_panel_op(out, PANEL_STATION, 1, 3, PK_ADD, NULL), stdout);
+    fwrite(out, 1, proto_enc_panel_op(out, PANEL_STATION, 2, 5, PK_TEXT, "Kestrel"), stdout);
+    if (proto_enc_panel_op(out, PANEL_STATION, 2, 5, PK_TEXT, "seventeen chars!!") ||
+        proto_enc_panel_op(out, PANEL_STATION, 2, 5, PK_TEXT, "tab\there"))
+        return 1;                                /* too long, unprintable: refused */
     fwrite(out, 1, proto_enc_target(out, 0x1234, TARGET_INTERCEPT), stdout);
     fwrite(out, 1, proto_enc_target(out, 0, 0), stdout);
     fwrite(out, 1, proto_enc_systems_op(out, SYS_OP_BUILD, 3, 1, ALLOY_DURASTEEL), stdout);
@@ -100,7 +103,7 @@ int main(int argc, char **argv)
     static uint8_t buf[PROTO_MAX_FRAME];
     static proto_msg_t m;
     unsigned long n = 0, bad = 0, sprites = 0, unloaded = 0, refs = 0, dangling = 0;
-    unsigned long chats = 0, palettes = 0, notices = 0, markets = 0, tokens = 0, systems = 0;
+    unsigned long chats = 0, palettes = 0, notices = 0, panels = 0, tokens = 0, systems = 0;
     unsigned long parts = 0, parts_frames = 0, blackouts = 0, salvos = 0;
     unsigned parts_seen = 0;
     if (argc > 1 && strcmp(argv[1], "--enc") == 0)
@@ -176,20 +179,20 @@ int main(int argc, char **argv)
                     printf("PART: upgrade level past its top\n");
                     return 1;
                 }
-        } else if (m.type == MSG_MARKET) {
-            if (!markets++ || m.u.market.station != STATION_NONE) {
-                uint8_t i, prev = 0;
-                printf("MARKET station %u: %u item(s), hold %lu/%lu kg, \"%s\"\n",
-                       m.u.market.station, m.u.market.count,
-                       (unsigned long)m.u.market.cargo_kg, (unsigned long)m.u.market.hold_kg,
-                       m.u.market.text);
-                for (i = 0; i < m.u.market.count; i++) {
-                    if (m.u.market.items[i].cat < prev) {
-                        printf("MARKET: rows not sorted by category\n");
-                        return 1;
-                    }
-                    prev = m.u.market.items[i].cat;
-                }
+        } else if (m.type == MSG_PANEL) {
+            const msg_panel_t *pn = &m.u.panel;
+            panels++;
+            printf("PANEL %u tab %u/%u flags 0x%02x: \"%s\" [%s] rows %u+%u of %u, sel %u, "
+                   "\"%s\"\n", pn->panel, pn->tab, pn->ntabs, pn->flags, pn->title, pn->corner,
+                   pn->first, pn->nrows, pn->total, pn->sel, pn->note);
+            if (pn->nrows && (pn->flags & PANEL_F_SEL) &&
+                (pn->sel < pn->first || pn->sel >= pn->first + pn->nrows)) {
+                printf("PANEL: the selected row is outside the rows sent\n");
+                return 1;
+            }
+            if (pn->first + pn->nrows > pn->total || (pn->ntabs && pn->tab >= pn->ntabs)) {
+                printf("PANEL: window or tab out of range\n");
+                return 1;
             }
         } else if (m.type == MSG_SYSTEMS) {
             systems++;
@@ -247,6 +250,6 @@ int main(int argc, char **argv)
            "(%lu unloaded), %lu blits, %lu palettes, %lu notices; STATUS: %lu blacked out, "
            "%lu firing at will\n", n, bad, sprites, unloaded, refs, dangling, blits, palettes,
            notices, blackouts, salvos);
-    return bad || unloaded || dangling || chats != 3 || !palettes || !markets || !tokens || !systems ||
+    return bad || unloaded || dangling || chats != 3 || !palettes || !panels || !tokens || !systems ||
            !parts || !parts_frames || !blackouts || !salvos ? 1 : 0;
 }

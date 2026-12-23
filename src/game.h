@@ -78,8 +78,9 @@ typedef struct {
     msg_status_t st;
     uint8_t  hit_flash[NSECT];    /* frames left of a hit highlight */
     msg_power_t power;
-    msg_market_t market;          /* last MARKET (station supplies + hold) */
-    bool     have_market;
+    msg_panel_t panel;            /* last PANEL (station screens, the hold) */
+    bool     have_panel;
+    bool     panel_new;           /* a PANEL came since the screen last looked */
     msg_systems_t systems;        /* last SYSTEMS (alloys, health, workshop job) */
     bool     have_systems;
     msg_part_t part;              /* last PART (one part's stats) */
