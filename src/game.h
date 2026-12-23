@@ -15,7 +15,8 @@
 
 #include "proto.h"
 
-#define LOG_LINES      4
+#define LOG_LINES      6    /* kept; LOG_SHOWN drawn (all of them while chatting) */
+#define LOG_SHOWN      4
 #define LOG_LINE_LEN   40   /* 8x8 font, 320 px */
 #define VIEW_BUF       PROTO_MAX_LEN
 #define HIT_FLASH      12   /* frames a struck section stays highlighted */
@@ -27,11 +28,16 @@
 /* log line channels beyond the server's CHAN_* (client-side colouring) */
 #define LOG_DMG_IN     0x80 /* damage taken (red) */
 #define LOG_DMG_OUT    0x81 /* damage dealt (light blue) */
+#define LOG_CHAT       0x82 /* a pilot's chat line */
+#define LOG_CHAT_WEB   0x83 /* a chat line from the website */
+#define LOG_CHAT_OWN   0x84 /* this pilot's own line */
+#define LOG_IS_CHAT(c) ((uint8_t)((c) - LOG_CHAT) <= LOG_CHAT_OWN - LOG_CHAT)
 
 typedef struct {
     char    text[LOG_LINE_LEN + 1];
     uint8_t channel;
     uint8_t msg;      /* message serial: wrapped lines share one */
+    uint8_t name_len; /* chat: the first name_len chars are the "CALLSIGN:" */
 } log_line_t;
 
 typedef struct {
@@ -117,6 +123,14 @@ typedef struct {
     uint32_t alert_ms;            /* last ALERT (HUD flash) */
     char     alert_text[LOG_LINE_LEN + 1];   /* its text, cut to one line */
     uint16_t rtt_ms;
+
+    /* the chat window ([ln] in flight), drawn over the HUD */
+    bool     chat_open;
+    uint8_t  chat_mode;           /* TEXT_UPPER / TEXT_LOWER / TEXT_SYMBOLS */
+    uint8_t  chat_len;
+    char     chat_text[CHAT_MAX + 1];
+    uint32_t chat_note_ms;        /* when chat_note was set (fades) */
+    const char *chat_note;        /* "Sent", "Too long"... under the box */
 } world_t;
 
 extern world_t world;
@@ -125,6 +139,8 @@ void game_reset(void);
 /* Apply one decoded server message. */
 void game_apply(const proto_msg_t *m, uint32_t now);
 void game_log(uint8_t channel, const char *text);
+/* A CHAT line: "FROM: text", FROM coloured apart (CHAT_F_* flags). */
+void game_log_chat(const char *from, const char *text, uint8_t flags);
 bool game_catalog_ready(void);
 const part_t *game_part(uint8_t id);
 const frame_t *game_frame(uint8_t id);

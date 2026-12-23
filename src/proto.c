@@ -581,6 +581,11 @@ proto_result_t proto_decode(uint8_t type, const uint8_t *payload,
         out->u.message.channel = rd_u8(&r);
         rd_str(&r, out->u.message.text, PROTO_TEXT_MAX);
         break;
+    case MSG_CHAT:                       /* longer fields are cut, not refused */
+        out->u.chat.flags = rd_u8(&r);
+        rd_str(&r, out->u.chat.from, PROTO_NAME_MAX);
+        rd_str(&r, out->u.chat.text, CHAT_MAX);
+        break;
     case MSG_LONGSCAN:
         return dec_longscan(&r, &out->u.longscan);
     case MSG_VIEW:
@@ -925,6 +930,23 @@ uint8_t proto_enc_action(uint8_t *out, uint8_t action)
     p[0] = action;
     return 4;
 }
+
+uint8_t proto_enc_chat(uint8_t *out, const char *text)
+{
+    size_t n = strlen(text), i;
+    uint8_t *p;
+
+    if (!n || n > CHAT_MAX)
+        return 0;
+    for (i = 0; i < n; i++)
+        if (!proto_char_ok(text[i]))
+            return 0;
+    p = frame_begin(out, MSG_CHAT_SEND, (uint16_t)(1u + n));
+    p[0] = (uint8_t)n;
+    memcpy(p + 1, text, n);
+    return (uint8_t)(PROTO_HDR_LEN + 2u + n);    /* length, type, u8 n, text */
+}
+_Static_assert(PROTO_HDR_LEN + 2u + CHAT_MAX <= PROTO_ENC_MAX, "CHAT fits PROTO_ENC_MAX");
 
 uint8_t proto_enc_view_ack(uint8_t *out, uint16_t tick)
 {

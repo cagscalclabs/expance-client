@@ -28,6 +28,7 @@ EXPECT = [P.Hello(P.PROTO_MAJOR, P.PROTO_MINOR, "Kai"),
           P.SystemsOp(6, 0, 1, 8), P.SystemsOp(7, 2, 0, 0),
           P.AssetManifest([(0, 1), (7, 4), (0, 2)]), P.Asset(0, 20, 0, VALUE),
           P.Asset(0, P.MAX_ASSET_LEN, P.MAX_FRAME - 1 - P.ASSET_CHUNK_HDR, b"\x05\x06\xff"),
+          P.ChatSend("Hi all, o7!"), P.ChatSend("x" * P.MAX_CHAT),
           P.Bye()]
 
 if sys.argv[1:] == ["--write"]:

@@ -459,8 +459,33 @@ static uint8_t channel_color(uint8_t ch)
     case CHAN_ALERT:   return C_ORANGE;
     case LOG_DMG_IN:   return C_RED;
     case LOG_DMG_OUT:  return C_LTBLUE;
+    case LOG_CHAT:
+    case LOG_CHAT_WEB:
+    case LOG_CHAT_OWN: return C_PINK;
     default:           return C_WHITE;
     }
+}
+
+/* a chat line's "CALLSIGN:" */
+static uint8_t chat_name_color(uint8_t ch)
+{
+    return ch == LOG_CHAT_WEB ? C_GREEN : ch == LOG_CHAT_OWN ? C_LTBLUE : C_CYAN;
+}
+
+/* One log line; a chat line's sender in its own colour when bright. */
+static void log_line(const log_line_t *l, int x, int y, bool bright)
+{
+    char name[PROTO_NAME_MAX + 2];
+    uint8_t n = l->name_len;
+    text(l->text, x + 1, y + 1, C_SPACE);        /* a shadow: readable over a planet */
+    if (!bright || !n || n > PROTO_NAME_MAX + 1) {
+        text(l->text, x, y, bright ? channel_color(l->channel) : C_DIM);
+        return;
+    }
+    memcpy(name, l->text, n);
+    name[n] = '\0';
+    text(name, x, y, chat_name_color(l->channel));
+    text(l->text + n, x + 8 * n, y, channel_color(l->channel));
 }
 
 static uint8_t newest_msg_first_line(void)
@@ -1162,17 +1187,20 @@ static void draw_overlays(uint32_t now)
     char buf[40];
     char *p;
     uint8_t i;
-    bool fresh = (uint32_t)(now - world.log_ms) < 8000u;
+    bool chatting = world.chat_open;
+    uint8_t shown = chatting ? LOG_LINES : LOG_SHOWN;
+    bool fresh = chatting || (uint32_t)(now - world.log_ms) < 8000u;
 
-    /* message log, top-left: newest message bright, older lines dim */
-    for (i = 0; i < LOG_LINES; i++) {
-        const log_line_t *l = &world.log[LOG_LINES - 1 - i];
+    /* message log, top-left: newest message bright, older lines dim; with
+     * the chat window open, more of it, kept up, and every chat line bright */
+    for (i = 0; i < shown; i++) {
+        const log_line_t *l = &world.log[shown - 1 - i];
         if (!l->text[0])
             continue;
-        if ((uint32_t)(now - world.log_ms) > 12000u)
+        if (!chatting && (uint32_t)(now - world.log_ms) > 12000u)
             break;
-        text(l->text, 2, 2 + i * 9,
-             (fresh && l->msg == world.log_msg) ? channel_color(l->channel) : C_DIM);
+        log_line(l, 2, 2 + i * 9, fresh && (l->msg == world.log_msg ||
+                                            (chatting && LOG_IS_CHAT(l->channel))));
     }
 
     /* sector + credits, bottom-right of the view */
@@ -1212,6 +1240,120 @@ static void draw_overlays(uint32_t now)
         if (world.alert_text[0] == 'A')          /* "ALERT: ... turned hostile" */
             text_center("[graph] tactical", 40, C_GREY);
     }
+}
+
+/* ---- chat window (over the HUD while [ln] is open) ------------------ */
+#define HUD_SIG_CHAT 2u                  /* hud_sig while the chat window is up */
+#define CHAT_Y       HUD_Y
+#define CHAT_BOX_Y   (CHAT_Y + 14)
+#define CHAT_BOX_H   17
+#define CHAT_TEXT_X  22
+#define CHAT_NOTE_MS 2500u
+static uint32_t chat_sig[2];
+
+static const char *const chat_modes[] = {"ABC", "abc", "123", "123"};
+
+/* Filled box with a 1-pixel edge and its corners rounded off to bg. */
+static void round_box(int x, int y, int w, int h, uint8_t fill, uint8_t edge, uint8_t bg)
+{
+    gfx_SetColor(fill);
+    gfx_FillRectangle_NoClip(x, (uint8_t)y, w, (uint8_t)h);
+    gfx_SetColor(edge);
+    gfx_Rectangle_NoClip(x, (uint8_t)y, w, (uint8_t)h);
+    gfx_SetColor(bg);
+    gfx_SetPixel(x, (uint8_t)y);
+    gfx_SetPixel(x + w - 1, (uint8_t)y);
+    gfx_SetPixel(x, (uint8_t)(y + h - 1));
+    gfx_SetPixel(x + w - 1, (uint8_t)(y + h - 1));
+}
+
+/* "key word   key word ..." centred on row y: keys cyan, words grey. */
+static void chat_keys(const char *const *pairs, uint8_t n, int y)
+{
+    uint8_t i;
+    int w = 0, x;
+    for (i = 0; i < n; i++)
+        w += 8 * (int)(strlen(pairs[i]) + (i & 1 ? (i + 1 < n ? 3 : 0) : 1));
+    x = (320 - w) / 2;
+    for (i = 0; i < n; i++) {
+        text(pairs[i], x, y, i & 1 ? C_GREY : C_CYAN);
+        x += 8 * (int)(strlen(pairs[i]) + (i & 1 ? 3 : 1));
+    }
+}
+
+static bool chat_note_fresh(uint32_t now)
+{
+    return world.chat_note && (uint32_t)(now - world.chat_note_ms) < CHAT_NOTE_MS;
+}
+
+/* What the chat window shows, hashed (the caret blinks twice a second). */
+static uint32_t chat_signature(uint32_t now)
+{
+    unsigned h = 0x6C1Du;
+    const char *p;
+    MIX(h, world.chat_len);
+    MIX(h, world.chat_mode);
+    MIX(h, (unsigned)((now >> 9) & 1u));
+    MIX(h, chat_note_fresh(now) ? (unsigned)(uintptr_t)world.chat_note : 0u);
+    for (p = world.chat_text; *p; p++)
+        MIX(h, (uint8_t)*p);
+    return (uint32_t)(h & 0xFFFFFFu) | 1u;
+}
+
+static void draw_chat_panel(uint32_t now)
+{
+    static const char *const keys[] = {"enter", "send", "alpha", "mode", "clear", "close"};
+    static const char *const syms[] = {"sto", "!", "x2", "?", "x-1", "'", "enter", "send"};
+    char buf[8], *p;
+    const char *shown = world.chat_text;
+    uint8_t len = world.chat_len, mode = world.chat_mode & 3u;
+    int x;
+
+    gfx_SetClipRegion(0, 0, 320, 240);
+    gfx_SetColor(C_PANEL);
+    gfx_FillRectangle_NoClip(0, CHAT_Y, 320, 240 - CHAT_Y);
+    gfx_SetColor(C_DKCYAN);                      /* the window's top edge, and its tab */
+    gfx_HorizLine_NoClip(0, CHAT_Y, 320);
+    gfx_FillRectangle_NoClip(0, CHAT_Y, 44, 11);
+    text("CHAT", 6, CHAT_Y + 2, C_WHITE);
+    text("all pilots + web", 52, CHAT_Y + 2, C_DIM);
+
+    /* the mode, a pill, and how much of the line is used */
+    round_box(222, CHAT_Y + 1, 31, 11, C_DKBLUE, C_CYAN, C_PANEL);
+    text(chat_modes[mode], 226, CHAT_Y + 3, C_CYAN);
+    p = fmt_uint(buf, len, 1);
+    *p++ = '/';
+    p = fmt_uint(p, CHAT_MAX, 1);
+    *p = '\0';
+    text(buf, 316 - 8 * (int)(p - buf), CHAT_Y + 3,
+         len >= CHAT_MAX ? C_RED : len >= CHAT_MAX - 8 ? C_ORANGE : C_GREY);
+
+    /* the line: a prompt, the newest part that fits, a blinking caret */
+    round_box(3, CHAT_BOX_Y, 314, CHAT_BOX_H, C_SPACE, C_CYAN, C_PANEL);
+    text(">", 10, CHAT_BOX_Y + 5, C_GREEN);
+    x = CHAT_TEXT_X;
+    if (len > 35) {                              /* scrolled: the start is off to the left */
+        shown += len - 35;
+        text("<", CHAT_TEXT_X - 2, CHAT_BOX_Y + 5, C_DIM);
+        x += 6;
+        shown++;
+    }
+    if (len)
+        text(shown, x, CHAT_BOX_Y + 5, C_WHITE);
+    else
+        text("Say something...", x + 4, CHAT_BOX_Y + 5, C_DIM);
+    if (!((now >> 9) & 1u)) {
+        gfx_SetColor(C_CYAN);
+        gfx_FillRectangle_NoClip(x + 8 * (int)strlen(shown) + (len ? 1 : 0), CHAT_BOX_Y + 4, 2, 10);
+    }
+
+    /* the keys, or what just happened */
+    if (chat_note_fresh(now))
+        text_center(world.chat_note, CHAT_Y + 37, C_ORANGE);
+    else if (mode == TEXT_SYMBOLS)
+        chat_keys(syms, 8, CHAT_Y + 37);
+    else
+        chat_keys(keys, 6, CHAT_Y + 37);
 }
 
 #define HUD_MIX(b) (h = ((h << 3) | (h >> 21)) ^ (b))
@@ -1295,10 +1437,10 @@ void render_play(uint32_t now)
 #define TK(i) do { } while (0)
 #endif
 
-    uint32_t sig = hud_signature(now);
+    uint32_t sig = world.chat_open ? HUD_SIG_CHAT : hud_signature(now);
     uint32_t rsig = radar_signature();
     bool hud_ok = sig == hud_sig[b];
-    bool radar_ok = hud_ok && rsig == radar_sig[b];
+    bool radar_ok = hud_ok && (world.chat_open || rsig == radar_sig[b]);
 
     gfx_SetTextScale(1, 1);
     n = view_offsets(world.view, world.view_len, world.view_count, offs, &arrow);
@@ -1496,7 +1638,14 @@ void render_play(uint32_t now)
     ovl_hash[b] = ovl_h & 0xFFFFFFu;
     memcpy(ovl_tiles[b], ovl_new, sizeof ovl_new);
 
-    if (!hud_ok) {
+    if (world.chat_open) {
+        uint32_t csig = chat_signature(now);
+        if (!hud_ok || csig != chat_sig[b]) {   /* the window, only when it changes */
+            draw_chat_panel(now);
+            chat_sig[b] = csig;
+        }
+        hud_sig[b] = sig;
+    } else if (!hud_ok) {
         draw_hud(now);               /* (radar included) */
         hud_sig[b] = sig;
         radar_sig[b] = rsig;

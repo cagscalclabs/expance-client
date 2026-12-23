@@ -119,6 +119,20 @@ static const char letters[40] = {
     0, 0, 'W', 'R', 'M', 'H', 0, 0,
 };
 
+/* chat's 123 mode: the digits, and punctuation on the keys that print it
+ * (x^2 ?, sto !, x^-1 ', (-) -, the operators) */
+static const char symbols[40] = {
+    /* g2: -, Sto, Ln, Log, x2, x-1, Math, Alpha */
+    0, '!', 0, 0, '?', '\'', 0, 0,
+    /* g3: 0, 1, 4, 7, ",", Sin, Apps, X */
+    '0', '1', '4', '7', ',', 0, 0, 0,
+    /* g4: ".", 2, 5, 8, "(", Cos, Prgm, Stat */
+    '.', '2', '5', '8', '(', 0, 0, 0,
+    /* g5: (-), 3, 6, 9, ")", Tan, Vars */
+    '-', '3', '6', '9', ')', 0, 0, 0,
+    /* g6: Enter, +, -, x, /, ^, Clear */
+    0, '+', '-', '*', '/', '^', 0, 0,
+};
 static const char digits[40] = {
     0, 0, 0, 0, 0, 0, 0, 0,
     '0', '1', '4', '7', ':', 0, 0, 0,
@@ -130,7 +144,7 @@ static const char digits[40] = {
 char input_typed_char(uint8_t mode)
 {
     uint8_t g, b;
-    const char *table = mode == TEXT_DIGITS ? digits : letters;
+    const char *table = mode == TEXT_DIGITS ? digits : mode == TEXT_SYMBOLS ? symbols : letters;
 
     for (g = 2; g <= 6; g++) {
         uint8_t edge = (uint8_t)(cur[g] & ~prev[g]);

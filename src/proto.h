@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        17
+#define PROTO_MINOR        18
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -64,6 +64,7 @@
 #define TARGET_INTERCEPT   0x01   /* TARGET flags: also set an intercept course */
 #define TARGET_FOLLOW      0x02   /* ... or follow it (sensors above 50 %) */
 #define MSG_SYSTEMS_OP     0x19
+#define MSG_CHAT_SEND      0x1A
 #define MSG_DESIGN         0x20
 #define MSG_ASSET          0x21
 #define MSG_ASSET_MANIFEST 0x22
@@ -124,6 +125,7 @@
 #define MSG_SPRITE         0x99
 #define MSG_PALETTE        0x9A
 #define MSG_NOTICE         0x9B
+#define MSG_CHAT           0x9C
 #define MSG_PARTS          0xA0
 #define MSG_DESIGN_RESULT  0xA1
 #define MSG_FRAMES         0xA2
@@ -377,6 +379,16 @@ typedef struct {
     char    text[PROTO_TEXT_MAX + 1];
 } msg_message_t;
 
+/* CHAT (0x9C): a chat line. from: a callsign, or WEB (the website). */
+#define CHAT_MAX           64
+#define CHAT_F_WEB         0x01
+#define CHAT_F_OWN         0x02   /* this client's own line, echoed */
+typedef struct {
+    uint8_t flags;
+    char    from[PROTO_NAME_MAX + 1];
+    char    text[CHAT_MAX + 1];
+} msg_chat_t;
+
 typedef struct {
     uint8_t sx, sy, hostiles, stations, stars;
 } wire_scan_t;
@@ -597,6 +609,7 @@ typedef struct {
         msg_status_t        status;
         msg_event_t         event;
         msg_message_t       message;
+        msg_chat_t          chat;
         msg_longscan_t      longscan;
         msg_view_t          view;
         msg_contacts_t      contacts;
@@ -700,6 +713,8 @@ uint8_t proto_enc_target(uint8_t *out, uint16_t id, uint8_t flags);
 uint8_t proto_enc_systems_op(uint8_t *out, uint8_t op, uint8_t section, uint8_t slot,
                              uint8_t alloy);
 uint8_t proto_enc_design(uint8_t *out, uint8_t mode, const design_t *d);
+/* CHAT: 1..CHAT_MAX printable characters (0 if not) */
+uint8_t proto_enc_chat(uint8_t *out, const char *text);
 /* entries: n x {u8 tag, u8 format}, n <= ASSET_MAX_TAG + 1 */
 uint8_t proto_enc_manifest(uint8_t *out, const uint8_t *entries, uint8_t n);
 /* ASSET: writes the 8-byte header (length, type, tag, total, at) for a

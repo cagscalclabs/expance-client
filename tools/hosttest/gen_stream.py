@@ -50,6 +50,10 @@ while pos < len(pack):                   # then every asset, in chunks
     out.write(P.encode(P.AssetResult(tag, 1, "Asset accepted.")))
 
 sim.launch(pid, tpl.design)
+# chat: a pilot's line, the website's (the longest), this pilot's own echo
+for m in (P.Chat(0, "ACE", "o7 pilots, Vex at the Moon!"), P.Chat(P.CHAT_WEB, "WEB", "w" * P.MAX_CHAT),
+          P.Chat(P.CHAT_OWN, "Host", "on my way")):
+    out.write(P.encode(m))
 
 
 def tick(controls=0, frames=True):

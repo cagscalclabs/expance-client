@@ -32,6 +32,7 @@ uint16_t input_controls(void);
 #define TEXT_UPPER  0
 #define TEXT_LOWER  1
 #define TEXT_DIGITS 2
+#define TEXT_SYMBOLS 3   /* chat: digits and punctuation */
 
 /* Returns the character typed this frame in the given mode, or 0. */
 char input_typed_char(uint8_t mode);

@@ -27,18 +27,20 @@ void game_reset(void)
 
 /* ---- message log ---------------------------------------------------- */
 
-static void log_push(uint8_t channel, const char *text, uint8_t n)
+static void log_push(uint8_t channel, const char *text, uint8_t n, uint8_t name_len)
 {
     memmove(&world.log[1], &world.log[0], sizeof(log_line_t) * (LOG_LINES - 1));
     memcpy(world.log[0].text, text, n);
     world.log[0].text[n] = '\0';
     world.log[0].channel = channel;
     world.log[0].msg = world.log_msg;
+    world.log[0].name_len = name_len < n ? name_len : n;
     world.log_ms = now_ms();
 }
 
-/* Word-wraps text into LOG_LINE_LEN columns (at most LOG_LINES lines). */
-void game_log(uint8_t channel, const char *text)
+/* Word-wraps text into LOG_LINE_LEN columns (at most LOG_LINES lines); the
+ * first name_len chars of the first line are a chat sender. */
+static void log_text(uint8_t channel, const char *text, uint8_t name_len)
 {
     uint8_t lines = 0;
     size_t len = strlen(text);
@@ -53,7 +55,7 @@ void game_log(uint8_t channel, const char *text)
             if (text[cut] == ' ')
                 n = cut;
         }
-        log_push(channel, text, n);
+        log_push(channel, text, n, lines ? 0 : name_len);
         text += n;
         len -= n;
         while (len && *text == ' ') {
@@ -62,6 +64,29 @@ void game_log(uint8_t channel, const char *text)
         }
         lines++;
     }
+}
+
+void game_log(uint8_t channel, const char *text)
+{
+    log_text(channel, text, 0);
+}
+
+void game_log_chat(const char *from, const char *text, uint8_t flags)
+{
+    static char line[PROTO_NAME_MAX + 2 + CHAT_MAX + 1];
+    size_t n = strlen(from), t = strlen(text);
+
+    if (n > PROTO_NAME_MAX)
+        n = PROTO_NAME_MAX;
+    if (t > CHAT_MAX)
+        t = CHAT_MAX;
+    memcpy(line, from, n);
+    line[n] = ':';
+    line[n + 1] = ' ';
+    memcpy(line + n + 2, text, t);
+    line[n + 2 + t] = '\0';
+    log_text((flags & CHAT_F_OWN) ? LOG_CHAT_OWN : (flags & CHAT_F_WEB) ? LOG_CHAT_WEB : LOG_CHAT,
+             line, (uint8_t)(n + 1));
 }
 
 /* ---- lookups -------------------------------------------------------- */
@@ -598,6 +623,9 @@ void game_apply(const proto_msg_t *m, uint32_t now)
             world.alert_ms = now ? now : 1;
         }
         game_log(m->u.message.channel, m->u.message.text);
+        break;
+    case MSG_CHAT:
+        game_log_chat(m->u.chat.from, m->u.chat.text, m->u.chat.flags);
         break;
     case MSG_LONGSCAN:
         apply_longscan(&m->u.longscan);

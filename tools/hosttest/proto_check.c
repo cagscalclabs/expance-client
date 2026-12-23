@@ -81,6 +81,16 @@ static int encode_all(void)
     n = proto_enc_asset_header(out, TAG_SHIP, ASSET_MAX_LEN, PROTO_ASSET_CHUNK, 3);
     fwrite(out, 1, n, stdout);
     fwrite("\x05\x06\xff", 1, 3, stdout);
+    {
+        static char longest[CHAT_MAX + 2];
+        fwrite(out, 1, proto_enc_chat(out, "Hi all, o7!"), stdout);
+        memset(longest, 'x', CHAT_MAX);
+        fwrite(out, 1, proto_enc_chat(out, longest), stdout);
+        longest[CHAT_MAX] = 'x';                 /* one too many: refused */
+        if (proto_enc_chat(out, longest) || proto_enc_chat(out, "") ||
+            proto_enc_chat(out, "tab\there"))
+            return 1;
+    }
     fwrite(out, 1, proto_enc_bye(out), stdout);
     return 0;
 }
@@ -90,7 +100,7 @@ int main(int argc, char **argv)
     static uint8_t buf[PROTO_MAX_FRAME];
     static proto_msg_t m;
     unsigned long n = 0, bad = 0, sprites = 0, unloaded = 0, refs = 0, dangling = 0;
-    unsigned long palettes = 0, notices = 0, markets = 0, tokens = 0, systems = 0;
+    unsigned long chats = 0, palettes = 0, notices = 0, markets = 0, tokens = 0, systems = 0;
     unsigned long parts = 0, parts_frames = 0, blackouts = 0, salvos = 0;
     unsigned parts_seen = 0;
     if (argc > 1 && strcmp(argv[1], "--enc") == 0)
@@ -200,6 +210,9 @@ int main(int argc, char **argv)
         } else if (m.type == MSG_TOKENS) {
             tokens++;
             printf("TOKENS: id %02x.., key %u bytes\n", m.u.tokens.id[0], SESSION_KEY_LEN);
+        } else if (m.type == MSG_CHAT) {
+            chats++;
+            printf("CHAT %02x %s: %s\n", m.u.chat.flags, m.u.chat.from, m.u.chat.text);
         } else if (m.type == MSG_NOTICE) {
             notices++;
             printf("NOTICE \"%s\": %u chars\n", m.u.notice.title, m.u.notice.len);
@@ -234,6 +247,6 @@ int main(int argc, char **argv)
            "(%lu unloaded), %lu blits, %lu palettes, %lu notices; STATUS: %lu blacked out, "
            "%lu firing at will\n", n, bad, sprites, unloaded, refs, dangling, blits, palettes,
            notices, blackouts, salvos);
-    return bad || unloaded || dangling || !palettes || !markets || !tokens || !systems ||
+    return bad || unloaded || dangling || chats != 3 || !palettes || !markets || !tokens || !systems ||
            !parts || !parts_frames || !blackouts || !salvos ? 1 : 0;
 }

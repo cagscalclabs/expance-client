@@ -80,6 +80,7 @@ typedef enum {
     ST_PART,
     ST_NOTICE,
     ST_POPUP,
+    ST_CHAT,
     ST_QUIT,
 } app_state_t;
 
@@ -137,10 +138,10 @@ static bool write_save(bool archive)
     return ok;
 }
 
-static void send_frame(uint8_t len, const uint8_t *buf)
+/* False if the frame was not queued (the TX queue is backed up). */
+static bool send_frame(uint8_t len, const uint8_t *buf)
 {
-    if (len)
-        net_send(buf, len);
+    return len && net_send(buf, len);
 }
 
 static void send_action(uint8_t action)
@@ -622,16 +623,19 @@ static void update_handshake(uint32_t now)
 static void send_controls(uint16_t ctl, uint32_t now)
 {
     uint8_t buf[PROTO_ENC_MAX];
-    if (ctl != last_ctl || (uint32_t)(now - last_input_ms) >= KEEPALIVE_MS) {
-        send_frame(proto_enc_input(buf, input_seq, ctl, (uint16_t)now), buf);
+    /* Only a frame that was queued counts as sent: one dropped on a
+     * backed-up TX queue is retried next pass, not 1.8 s later. Otherwise a
+     * stall of a few seconds while no key is held loses every keepalive
+     * and the server drops the connection as idle (10 s). */
+    if ((ctl != last_ctl || (uint32_t)(now - last_input_ms) >= KEEPALIVE_MS) &&
+        send_frame(proto_enc_input(buf, input_seq, ctl, (uint16_t)now), buf)) {
         game_input_sent(input_seq++, ctl, now);
         last_ctl = ctl;
         last_input_ms = now;
     }
-    if ((uint32_t)(now - last_ping_ms) >= PING_MS) {
-        send_frame(proto_enc_ping(buf, (uint16_t)now), buf);
+    if ((uint32_t)(now - last_ping_ms) >= PING_MS &&
+        send_frame(proto_enc_ping(buf, (uint16_t)now), buf))
         last_ping_ms = now;
-    }
 }
 
 /* Common per-frame network work. Returns false if the session ended
@@ -656,16 +660,16 @@ static bool session_tick(uint32_t now, uint16_t ctl, bool flying, bool ack_views
     if (world.view_ack_due && ack_views) {
         /* flow control: one ack per pass, for the newest VIEW taken in */
         uint8_t buf[PROTO_ENC_MAX];
-        send_frame(proto_enc_view_ack(buf, world.view_tick), buf);
-        world.view_ack_due = false;
+        if (send_frame(proto_enc_view_ack(buf, world.view_tick), buf))
+            world.view_ack_due = false;  /* else: retried next pass */
     }
     if (flying) {
         send_controls(ctl, now);
     } else if ((uint32_t)(now - last_ping_ms) >= PING_MS) {
         /* keep the 10 s idle timer fed while in the shipyard */
         uint8_t buf[PROTO_ENC_MAX];
-        send_frame(proto_enc_ping(buf, (uint16_t)now), buf);
-        last_ping_ms = now;
+        if (send_frame(proto_enc_ping(buf, (uint16_t)now), buf))
+            last_ping_ms = now;
     }
     return true;
 }
@@ -822,6 +826,7 @@ static uint16_t ctl_masked;
 
 static void update_play(uint32_t now)
 {
+    world.chat_open = false;         /* (left by another way: a popup, a new ship) */
     if (input_pressed(6, kb_Clear)) {
         leave_session();
         return;
@@ -861,6 +866,13 @@ static void update_play(uint32_t now)
         go_systems();                /* (it comes back here during a fight) */
         return;
     }
+    if (input_pressed(2, kb_Ln)) {   /* the chat window; flight goes on behind it */
+        state = ST_CHAT;
+        world.chat_open = true;
+        world.chat_note = NULL;
+        world.chat_mode = TEXT_UPPER;
+        return;
+    }
     if (input_pressed(1, kb_Del))
         send_action(ACT_ALL_STOP);
     if (input_repeat(6, kb_Add))
@@ -876,6 +888,69 @@ static void update_play(uint32_t now)
             return;
         PROBE_LAP(PR_NET);
     }
+    game_predict(now);
+    game_age_effects();
+    render_play(now);
+}
+
+/* ---- chat: [ln] in flight ---------------------------------------------
+ * A line typed over the HUD while the flight view goes on above it (the
+ * ship keeps its course and speed; steering keys type instead). [enter]
+ * sends it and closes the window, [clear] empties it or closes it (an
+ * unsent line is kept for next time), [alpha] cycles ABC / abc / 123. */
+static void chat_note(const char *text, uint32_t now)
+{
+    world.chat_note = text;
+    world.chat_note_ms = now ? now : 1;
+}
+
+static void update_chat(uint32_t now)
+{
+    char c;
+    uint8_t *len = &world.chat_len;
+
+    if (input_pressed(6, kb_Clear)) {
+        if (*len) {
+            *len = 0;
+            world.chat_text[0] = '\0';
+        } else {
+            world.chat_open = false;
+            go_play();
+            return;
+        }
+    } else if (input_pressed(2, kb_Alpha)) {
+        world.chat_mode = world.chat_mode == TEXT_UPPER ? TEXT_LOWER
+                        : world.chat_mode == TEXT_LOWER ? TEXT_SYMBOLS : TEXT_UPPER;
+    } else if (input_repeat(1, kb_Del)) {
+        if (*len)
+            world.chat_text[--*len] = '\0';
+    } else if (input_pressed(6, kb_Enter)) {
+        uint8_t buf[PROTO_ENC_MAX];
+        while (*len && world.chat_text[*len - 1] == ' ')
+            world.chat_text[--*len] = '\0';     /* the server trims them anyway */
+        if (!*len) {
+            world.chat_open = false;
+            go_play();
+            return;
+        }
+        if (send_frame(proto_enc_chat(buf, world.chat_text), buf)) {
+            *len = 0;
+            world.chat_text[0] = '\0';
+            world.chat_open = false;             /* the echo shows in the log */
+            go_play();
+            return;
+        }
+        chat_note("Network busy - press [enter] again", now);
+    } else if ((c = input_typed_char(world.chat_mode)) != 0) {
+        if (*len >= CHAT_MAX)
+            chat_note("That's the most a line can hold", now);
+        else if (proto_char_ok(c) && (c != ' ' || *len)) {
+            world.chat_text[(*len)++] = c;
+            world.chat_text[*len] = '\0';
+        }
+    }
+    if (!session_tick(now, 0, true, true))
+        return;
     game_predict(now);
     game_age_effects();
     render_play(now);
@@ -1351,7 +1426,8 @@ static void update_popup(uint32_t now)
 static bool in_session(app_state_t s)
 {
     return s == ST_SHIPYARD || s == ST_PLAY || s == ST_MAP || s == ST_POWER ||
-           s == ST_MARKET || s == ST_SYSTEMS || s == ST_HOLD || s == ST_PART;
+           s == ST_MARKET || s == ST_SYSTEMS || s == ST_HOLD || s == ST_PART ||
+           s == ST_CHAT;
 }
 
 int main(void)
@@ -1461,6 +1537,7 @@ int main(void)
         case ST_PART:      update_part(now); break;
         case ST_NOTICE:    update_notice(); break;
         case ST_POPUP:     update_popup(now); break;
+        case ST_CHAT:      update_chat(now); break;
         default:           state = ST_QUIT; break;
         }
         net_flush();          /* this pass's INPUT / VIEW_ACK / PING: one packet */
