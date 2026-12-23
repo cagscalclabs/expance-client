@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        18
+#define PROTO_MINOR        19
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -23,7 +23,7 @@
 /* ---- world ---------------------------------------------------------- */
 #define GALAXY_SIZE        256    /* sectors per axis; sx, sy are u8 */
 #define FIX_ONE            65536L /* fix32: light-seconds, 16 fraction bits */
-#define PROTO_TICK_RATE    10
+#define PROTO_TICK_RATE    16
 #define PROTO_NAME_MIN     1
 #define PROTO_NAME_MAX     16
 #define PROTO_MAX_BODIES   32

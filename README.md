@@ -223,6 +223,9 @@ tools/hosttest/gen_blit_vectors.py, tools/blittest/
                           on-calculator self-test of sprite_blit.s against a
                           Python reference (see tools/blittest/makefile)
 tools/mkassets.py         builds the test asset pack assets/EXPASSET.8xv
+tools/mksplash.py         builds the title screen's nebula and black hole
+                          (src/splash_art.c/.h) from the website's backdrop
+                          image (needs Pillow and numpy)
 ```
 
 ## Memory notes

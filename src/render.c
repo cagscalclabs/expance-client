@@ -5,6 +5,7 @@
 #include "net.h"
 #include "proto.h"
 #include "shipyard.h"
+#include "splash_art.h"
 #include "sprites.h"
 #include "util.h"
 #ifdef EXPANCE_VERIFY_REDRAW
@@ -340,10 +341,35 @@ static void frame_begin(void)
     vc_valid[0] = vc_valid[1] = false;
 }
 
+/* The title screen's art borrows palette slots SPLASH_PAL_FIRST.. (part of
+ * the art palette); the first other screen shown puts them back. */
+static uint16_t splash_saved[SPLASH_PAL_COUNT];
+static bool splash_pal_on, splash_frame;
+
+static void splash_palette(bool on)
+{
+    uint8_t i;
+    if (on == splash_pal_on)
+        return;
+    for (i = 0; i < SPLASH_PAL_COUNT; i++) {
+        uint16_t *c = &gfx_palette[SPLASH_PAL_FIRST + i];
+        if (on) {
+            splash_saved[i] = *c;
+            *c = gfx_RGBTo1555(splash_pal[i][0], splash_pal[i][1], splash_pal[i][2]);
+        } else {
+            *c = splash_saved[i];
+        }
+    }
+    splash_pal_on = on;
+}
+
 static void frame_end(void)
 {
     gfx_SwapDraw();
     draw_buf ^= 1;
+    if (!splash_frame)
+        splash_palette(false);
+    splash_frame = false;
 }
 
 void render_init(void)
@@ -1661,6 +1687,7 @@ void render_play(uint32_t now)
     PROBE_LAP(PR_HUD);
     gfx_SwapDraw();
     draw_buf ^= 1;
+    splash_palette(false);
     PROBE_LAP(PR_SWAP);
 }
 
@@ -3263,6 +3290,15 @@ static void draw_logo(int y, uint32_t t)
     glyph(g_E, sizeof g_E, x, y, sc, orange);
 }
 
+/* Title text over the backdrop art: a dark shadow keeps it readable. */
+static void text_lift(const char *s, int x, int y, uint8_t color)
+{
+    if (x < 0)
+        x = (int)(160 - gfx_GetStringWidth(s) / 2);
+    text(s, x + 1, y + 1, C_SPACE);
+    text(s, x, y, color);
+}
+
 void render_title(uint8_t sel, uint8_t nassets, uint32_t t)
 {
     static const char *const items[2] = {
@@ -3276,13 +3312,13 @@ void render_title(uint8_t sel, uint8_t nassets, uint32_t t)
     frame_begin();
     draw_starfield(0xE0CEu, (int16_t)(t >> 2), 0, 240);
 
-    /* a planet rising at the bottom with an atmosphere rim */
-    gfx_SetColor(C_DKBLUE);
-    gfx_FillCircle(290, 330, 120);
-    gfx_SetColor(C_BLUE);
-    gfx_Circle(290, 330, 120);
-    gfx_SetColor(C_LTBLUE);
-    gfx_Circle(290, 330, 122);
+    /* the website's backdrop: a nebula (drawn at 2x) and a black hole */
+    splash_palette(true);
+    splash_frame = true;
+    sprite_blit(splash_nebula, SPLASH_NEB_H, 0, 0, SPLASH_NEB_SHIFT, &gfx_vbuffer[0][0],
+                GFX_LCD_HEIGHT);
+    sprite_blit(splash_hole, SPLASH_HOLE_H, SPLASH_HOLE_X, SPLASH_HOLE_Y, 0,
+                &gfx_vbuffer[0][0], GFX_LCD_HEIGHT);
 
     /* orbit ellipse + a ship circling the logo */
     gfx_SetColor(C_DKPURPLE);
@@ -3304,17 +3340,17 @@ void render_title(uint8_t sel, uint8_t nassets, uint32_t t)
             gfx_SetColor(C_CYAN);
             gfx_Rectangle(70, y - 4, 180, 15);
         }
-        text(items[i], 84, y, i == sel ? C_WHITE : C_GREY);
+        text_lift(items[i], 84, y, i == sel ? C_WHITE : C_GREY);
     }
-    text_center("arrows + ENTER, or 1/2", 196, C_GREY);
+    text_lift("arrows + ENTER, or 1/2", -1, 196, C_GREY);
     if (nassets) {
         char buf[24];
         char *p = fmt_uint(buf, nassets, 1);
         memcpy(p, " custom assets", 15);
-        text_center(buf, 212, C_DKGREEN);
+        text_lift(buf, -1, 212, C_GREEN);
     }
-    text("proto " XSTR(PROTO_MAJOR) "." XSTR(PROTO_MINOR), 2, 230, C_DIM);
-    text_center("CLEAR quits", 230, C_GREY);
+    text_lift("proto " XSTR(PROTO_MAJOR) "." XSTR(PROTO_MINOR), 2, 230, C_GREY);
+    text_lift("CLEAR quits", -1, 230, C_GREY);
     frame_end();
 }
 
