@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        16
+#define PROTO_MINOR        17
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -79,7 +79,7 @@
 
 /* ACTION codes */
 #define ACT_NEXT_WEAPON    1
-#define ACT_NEXT_TARGET    2
+#define ACT_ENGAGE         2   /* [X,T,theta,n]: lock the next contact and follow it / disengage */
 #define ACT_CAMERA         3
 #define ACT_ALL_STOP       4
 #define ACT_SPEED_UP       5
@@ -89,6 +89,9 @@
 #define ACT_DOCK_ORBIT     9   /* [y=]: dock at a station / orbit a planet / leave orbit */
 #define ACT_FIRE_AT_WILL   10  /* [alpha]: every weapon bearing on the lock empties at it */
 #define ACT_FILM_BATTLE    11  /* [sto->]: film the battle just over (offered for 30 s) */
+#define ACT_MODE_ATK_Z80   12  /* [1]: engaged, turn the selected weapon to bear */
+#define ACT_MODE_ATK_EZ80  13  /* [2]: engaged, you steer; what bears is selected and fires */
+#define ACT_MODE_DEFENSE   14  /* [3]: engaged, the strongest shield toward the enemy */
 
 /* POWER_SET / POWER systems */
 #define SYS_ENGINES        0
@@ -170,6 +173,9 @@
 /* STATUS flags2 */
 #define STF2_BLACKOUT      0x01   /* power failure: everything down until 25 % */
 #define STF2_SALVO         0x02   /* fire at will under way */
+#define STF2_ENGAGED       0x04   /* locked and following (X,T,theta,n) */
+#define STF2_MODE          0x18   /* combat mode (>> STF2_MODE_SHIFT): 0 ATK Z80, 1 ATK eZ80, 2 DEFENSE */
+#define STF2_MODE_SHIFT    3
 
 #define SHIELDS_NONE       255
 

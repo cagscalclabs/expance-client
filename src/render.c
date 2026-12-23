@@ -1052,6 +1052,12 @@ static const char *status_word(uint32_t now, uint8_t *color)
         *color = C_CYAN;
         return "Orbit";
     }
+    if (world.st.flags2 & STF2_ENGAGED) {
+        static const char *const modes[3] = { "ATK Z80", "ATK eZ80", "DEFENSE" };
+        uint8_t m = (uint8_t)((world.st.flags2 & STF2_MODE) >> STF2_MODE_SHIFT);
+        *color = m == 2 ? C_CYAN : C_ORANGE;
+        return m < 3 ? modes[m] : "Engaged";
+    }
     if (f & STF_COURSE) {
         *color = C_GREEN;
         return "Autopilot";
@@ -2084,7 +2090,7 @@ static const char *contact_label(uint8_t kind)
 static void render_tactical_panel(const map_view_t *mv)
 {
     static const char *const keys[7] = {
-        "ENTER intercept", "XT0n follow", "ALPHA lock", "<-/-> celestial", "+/- zoom",
+        "ENTER intercept", "XT0n engage", "ALPHA lock", "<-/-> celestial", "+/- zoom",
         "DEL no course", "GRAPH back",
     };
     static uint8_t idx[MAX_CONTACTS];

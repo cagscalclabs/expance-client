@@ -816,8 +816,8 @@ static void go_map(void)
 
 /* Flight controls held over from another screen (an arrow that picked a
  * contact on the tactical map, [2nd] from a scan) must not act: each stays
- * masked until it is released. A steering key would otherwise cancel the
- * follow order just given. Set on entering flight: see update_play. */
+ * masked until it is released. A steering key would otherwise turn the
+ * ship off the target just engaged. Set on entering flight: see update_play. */
 static uint16_t ctl_masked;
 
 static void update_play(uint32_t now)
@@ -841,8 +841,14 @@ static void update_play(uint32_t now)
     }
     if (input_pressed(1, kb_Mode))
         send_action(ACT_NEXT_WEAPON);
-    if (input_pressed(3, kb_GraphVar))
-        send_action(ACT_NEXT_TARGET);
+    if (input_pressed(3, kb_GraphVar))   /* engage the next contact, or let go */
+        send_action(ACT_ENGAGE);
+    if (input_pressed(3, kb_1))          /* combat modes (kept; used while engaged) */
+        send_action(ACT_MODE_ATK_Z80);
+    if (input_pressed(4, kb_2))
+        send_action(ACT_MODE_ATK_EZ80);
+    if (input_pressed(5, kb_3))
+        send_action(ACT_MODE_DEFENSE);
     if (input_pressed(2, kb_Alpha))
         send_action(ACT_FIRE_AT_WILL);
     if (input_pressed(2, kb_Sto))    /* answers "Battle over: press [sto]..." */
@@ -888,8 +894,8 @@ static uint16_t contact_id(uint8_t i)
 }
 
 /* Tactical: pick a ship; ALPHA locks it, ENTER locks it and intercepts,
- * [X,T,theta,n] locks it and follows it, keeping it in the selected
- * weapon's arc (the server refuses with sensors <= 50 %). */
+ * [X,T,theta,n] locks it and engages it (follows it in the combat mode;
+ * the server refuses with sensors <= 50 %). */
 static void update_map_tactical(void)
 {
     static uint8_t idx[MAX_CONTACTS];

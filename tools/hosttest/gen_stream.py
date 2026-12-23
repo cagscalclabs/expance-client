@@ -63,7 +63,7 @@ def tick(controls=0, frames=True):
             out.write(P.encode(m))
 
 
-sim.action(pid, P.Action.NEXT_TARGET)
+sim._cycle_target(sim.ships[pid])   # a plain lock (ACTION 2 engages since 1.17)
 for _ in range(3):
     sim.action(pid, P.Action.SPEED_UP)
 for t in range(600):
