@@ -5,7 +5,9 @@
  * (DESIGN check -> DESIGN_RESULT); the client only edits and shows.
  *
  * Rows: 0 template, 1 hull frame, 2.. one row per slot (sections in wire
- * order fore, aft, port, starboard, dorsal, ventral).
+ * order fore, aft, port, starboard, dorsal, ventral). ALPHA picks a
+ * section to fit a hardpoint kit to (one more slot: SYSTEMS_OP 7, a
+ * workshop job on the ship; the server checks the kit, plates and station).
  */
 #ifndef EXPANCE_SHIPYARD_H
 #define EXPANCE_SHIPYARD_H
@@ -19,12 +21,15 @@
 #define SY_ROW_FRAME    1
 #define SY_ROW_SLOTS    2
 #define SY_MAX_ROWS     (SY_ROW_SLOTS + NSECT * MAX_SLOTS)
+#define SY_VISIBLE      14      /* list rows on screen */
 
 typedef enum {
     SY_NONE = 0,
     SY_CHECK,       /* send DESIGN mode 0 with shipyard.design */
     SY_COMMISSION,  /* send DESIGN mode 1 */
     SY_QUIT,
+    SY_SLOT_QUERY,  /* the section picker opened: send SYSTEMS_OP 0 (kits, room) */
+    SY_SLOT_ADD,    /* send SYSTEMS_OP 7 for shipyard.pick */
 } sy_action_t;
 
 typedef struct {
@@ -39,6 +44,8 @@ typedef struct {
     bool     launching;    /* commission sent, waiting for the result */
     bool     refit;        /* entered from a station's Supplies screen: the
                               ship is rebuilt where it is docked */
+    bool     picking;      /* ALPHA: choosing the section for a new slot */
+    uint8_t  pick;         /* that section */
 } shipyard_t;
 
 extern shipyard_t shipyard;

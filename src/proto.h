@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        22
+#define PROTO_MINOR        23
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -182,6 +182,7 @@
 #define STF2_ENGAGED       0x04   /* locked and following (X,T,theta,n) */
 #define STF2_MODE          0x18   /* combat mode (>> STF2_MODE_SHIFT): 0 ATK Z80, 1 ATK eZ80, 2 DEFENSE */
 #define STF2_MODE_SHIFT    3
+#define STF2_COLLIDE       0x20   /* on course into a body, nearly too fast to stop (1.23) */
 
 #define SHIELDS_NONE       255
 
@@ -376,7 +377,11 @@ typedef struct {
     uint8_t        grav;           /* pull, % of the drive's tolerance (0 none) (1.22) */
     uint8_t        grav_dir;       /* its chart angle */
     uint8_t        grav_flat;      /* 0..100 of it in the chart's plane */
+    uint8_t        patrol_sx, patrol_sy;  /* the patrol mission's sector (1.23) */
+    uint8_t        patrol_body;    /* its body there; PATROL_NONE: no patrol */
+    uint8_t        patrol_done, patrol_need;  /* Vex destroyed of how many */
 } msg_status_t;
+#define PATROL_NONE 0xFF
 #define GRAV_YELLOW 66             /* grav from here: yellow line, ... */
 #define GRAV_RED    90             /* ... red, and the HUD's "Gravity!" */
 

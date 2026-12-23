@@ -1,6 +1,7 @@
 /* Host-side check of the client's protocol decoder: reads a stream of
  * frames (u16 len, u8 type, payload) on stdin, decodes each with the real
  * src/proto.c and prints the result. Build: see tools/hosttest/run.sh */
+#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,12 +11,45 @@
 uint8_t host_vbuffer[240][320];
 static unsigned long blits;
 
-/* the real blitter is eZ80 assembly; the host only counts calls */
+/* Touch the borrowed data so ASan catches stale pool pointers. */
 void sprite_blit(const uint8_t *data, uint8_t h, int x, int y, uint8_t shift,
                  uint8_t *dst, uint8_t clip_h)
 {
-    (void)data; (void)h; (void)x; (void)y; (void)shift; (void)dst; (void)clip_h;
+    assert(data[0] >= 1 && data[0] <= SPRITE_COLORS);
+    (void)h; (void)x; (void)y; (void)shift; (void)dst; (void)clip_h;
     blits++;
+}
+
+static void check_sprite_pool(void)
+{
+    static const uint8_t pixel[] = {1, 20, 1, 0, 0x81, 0};
+    msg_sprite_t m = {.w = 1, .h = 1, .len = sizeof pixel, .data = pixel, .n = sizeof pixel};
+    sprite_batch_t batch = {0};
+    for (unsigned i = 0; i < SPRITE_SLOTS; i++) {
+        m.slot = i;
+        m.base = i * sizeof pixel;
+        sprites_receive(&m);
+    }
+    assert(sprites_loaded() == SPRITE_SLOTS);
+    sprites_draw(&batch, 0, -1, 0);
+    assert(!batch.handle);
+    sprites_draw(&batch, 0, 0, 0);
+    sprites_draw(&batch, SPRITE_SLOTS - 1, 1, 0);
+    assert(batch.handle && blits == 2);
+    sprites_end_draw(&batch);
+    assert(!batch.handle && !batch.base);
+
+    /* Relocate the last slot across the boundary between slots 0 and 1. */
+    m.base = sizeof pixel - 1;
+    sprites_receive(&m);
+    assert(!sprites_slot_loaded(0) && !sprites_slot_loaded(1));
+    assert(sprites_loaded() == SPRITE_SLOTS - 2);
+    sprites_draw(&batch, m.slot, 0, 0);
+    sprites_end_draw(&batch);
+    assert(blits == 3);
+    blits = 0;
+    sprites_reset();
+    assert(!sprites_loaded());
 }
 
 /* --enc: write one frame from every client encoder to stdout (binary) so
@@ -104,11 +138,12 @@ int main(int argc, char **argv)
     static proto_msg_t m;
     unsigned long n = 0, bad = 0, sprites = 0, unloaded = 0, refs = 0, dangling = 0;
     unsigned long chats = 0, palettes = 0, notices = 0, panels = 0, tokens = 0, systems = 0;
-    unsigned long parts = 0, parts_frames = 0, blackouts = 0, salvos = 0, gravs = 0, reds = 0;
+    unsigned long parts = 0, parts_frames = 0, blackouts = 0, salvos = 0, gravs = 0, reds = 0, patrols = 0;
     unsigned parts_seen = 0;
     if (argc > 1 && strcmp(argv[1], "--enc") == 0)
         return encode_all();
     if (!sprites_open()) { printf("sprite pool AppVar not created\n"); return 2; }
+    check_sprite_pool();
     for (;;) {
         int lo = getchar(), hi;
         uint16_t len;
@@ -167,6 +202,8 @@ int main(int argc, char **argv)
             salvos += (m.u.status.flags2 & STF2_SALVO) != 0;
             gravs += m.u.status.grav != 0;
             reds += m.u.status.grav >= GRAV_RED;
+            patrols += m.u.status.patrol_body != PATROL_NONE &&
+                       m.u.status.patrol_done < m.u.status.patrol_need;
             if (m.u.status.grav_flat > 100) {
                 printf("STATUS: grav_flat %u\n", m.u.status.grav_flat);
                 return 1;
@@ -237,6 +274,7 @@ int main(int argc, char **argv)
             }
         } else if (m.type == MSG_VIEW) {
             /* every SPRITE op must name a loaded slot */
+            sprite_batch_t batch = {0};
             const uint8_t *p = m.u.view.prims;
             uint8_t k;
             for (k = 0; k < m.u.view.count; k++) {
@@ -246,16 +284,19 @@ int main(int argc, char **argv)
                         dangling++;
                         printf("frame %lu: VIEW uses unloaded slot %u\n", n, p[1]);
                     }
-                    sprites_draw(p[1], (int16_t)(p[2] | p[3] << 8), (int16_t)(p[4] | p[5] << 8));
+                    sprites_draw(&batch, p[1], (int16_t)(p[2] | p[3] << 8), (int16_t)(p[4] | p[5] << 8));
                 }
                 p += 1 + proto_op_size(p[0]);
             }
+            sprites_end_draw(&batch);
         }
     }
+    sprites_close();
     printf("%lu frames, %lu not OK; %lu sprites (%lu rejected), %lu sprite ops "
            "(%lu unloaded), %lu blits, %lu palettes, %lu notices; STATUS: %lu blacked out, "
-           "%lu firing at will, %lu with gravity (%lu red)\n", n, bad, sprites, unloaded, refs,
-           dangling, blits, palettes, notices, blackouts, salvos, gravs, reds);
+           "%lu firing at will, %lu with gravity (%lu red), %lu on patrol\n", n, bad, sprites,
+           unloaded, refs, dangling, blits, palettes, notices, blackouts, salvos, gravs, reds,
+           patrols);
     return bad || unloaded || dangling || chats != 3 || !palettes || !panels || !tokens || !systems ||
-           !parts || !parts_frames || !blackouts || !salvos || !gravs || !reds ? 1 : 0;
+           !parts || !parts_frames || !blackouts || !salvos || !gravs || !reds || !patrols ? 1 : 0;
 }

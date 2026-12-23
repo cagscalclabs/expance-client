@@ -139,7 +139,26 @@ static unsigned ovl_h;                         /* overlay hash being built */
 static uint8_t draw_buf;                       /* which buffer is being drawn (0/1) */
 
 /* per buffer: the VIEW ops last drawn there and the overlays over them */
-static uint8_t  vc_ops[2][VIEW_BUF];
+/* frame_begin invalidates both flight buffers before the map or
+ * shipyard borrows their storage. Both other users invalidate the chart. */
+#define SY_STAT_MAX 8
+typedef struct {
+    int x, y;
+    unsigned radius;
+    float distance;
+    bool visible, have_distance;
+} chart_body_t;
+
+static union {
+    uint8_t ops[2][VIEW_BUF];
+    char items[SY_STAT_MAX][20];
+    struct {
+        int32_t x, y, z;
+        uint8_t zoom;
+        float scale;
+        chart_body_t bodies[PROTO_MAX_BODIES];
+    } chart;
+} cache;
 static uint16_t vc_len[2];
 static uint8_t  vc_count[2];
 static bool     vc_valid[2];
@@ -234,7 +253,7 @@ static void clear_tiles(const unsigned int *m)
 
 /* ---- text helpers --------------------------------------------------- */
 
-static void text(const char *s, int x, int y, uint8_t color)
+static void text_width(const char *s, int x, int y, uint8_t color, int width)
 {
     if (measuring) {
         const char *q;
@@ -243,13 +262,18 @@ static void text(const char *s, int x, int y, uint8_t color)
         MIX(ovl_h, color);
         for (q = s; *q; q++)
             MIX(ovl_h, (uint8_t)*q);
-        dirty(x, y, x + (int)gfx_GetStringWidth(s), y + 15);
+        dirty(x, y, x + width, y + 15);
         return;
     }
-    if (only && !dirty(x, y, x + (int)gfx_GetStringWidth(s), y + 15))
+    if (only && !dirty(x, y, x + width, y + 15))
         return;
     gfx_SetTextFGColor(color);
     gfx_PrintStringXY(s, x, y);
+}
+
+static void text(const char *s, int x, int y, uint8_t color)
+{
+    text_width(s, x, y, color, measuring || only ? (int)gfx_GetStringWidth(s) : 0);
 }
 
 static void text_center(const char *s, int y, uint8_t color)
@@ -517,8 +541,8 @@ static void log_line(const log_line_t *l, int x, int y, bool bright)
 static uint8_t newest_msg_first_line(void)
 {
     uint8_t i = 0;
-    while (i + 1 < LOG_LINES && world.log[i + 1].text[0] &&
-           world.log[i + 1].msg == world.log_msg)
+    while (i + 1 < LOG_LINES && game_log_line(i + 1)->text[0] &&
+           game_log_line(i + 1)->msg == world.log_msg)
         i++;
     return i;
 }
@@ -719,7 +743,7 @@ static bool op_same(const uint8_t *a, const uint8_t *b)
 /* Draw one op. The bytes were validated on receipt (ops, lengths, colours,
  * texture tags); coordinates are clamped here and every draw goes through
  * clipped routines. */
-static void draw_op(const uint8_t *p)
+static void draw_op(sprite_batch_t *batch, const uint8_t *p)
 {
     uint8_t color = p[1];
     int x = rd16(p + 2), y = rd16(p + 4);
@@ -755,7 +779,7 @@ static void draw_op(const uint8_t *p)
     case OP_SPRITE: {
         /* p[1] is the slot here, not a colour */
         PROBE_T0();
-        sprites_draw(p[1], x, y);
+        sprites_draw(batch, p[1], x, y);
         PROBE_LAP(PR_SPR);
         break;
     }
@@ -769,6 +793,7 @@ static void draw_op(const uint8_t *p)
 static void draw_view(const uint16_t *offs, uint8_t n, const uint8_t *flag)
 {
     uint8_t i, k = 0;
+    sprite_batch_t batch = {0};
     uint32_t pumped = now_ms();
     for (i = n; i-- > 0;) {
         if (!flag[i])
@@ -781,8 +806,9 @@ static void draw_view(const uint16_t *offs, uint8_t n, const uint8_t *flag)
             input_sample();
             pumped = now_ms();
         }
-        draw_op(&world.view[offs[i]]);
+        draw_op(&batch, &world.view[offs[i]]);
     }
+    sprites_end_draw(&batch);
 }
 
 static void draw_warp_streaks(uint32_t now)
@@ -1079,6 +1105,9 @@ static void draw_radar(int cx, int cy, uint8_t r)
 static const char *status_word(uint32_t now, uint8_t *color)
 {
     uint8_t f = world.st.flags;
+    *color = (now & 256) ? C_RED : C_ORANGE;
+    if (world.st.flags2 & STF2_COLLIDE)
+        return "Collision!";
     if (world.st.flags2 & STF2_BLACKOUT) {
         *color = (now & 256) ? C_RED : C_ORANGE;
         return "NO POWER";
@@ -1130,12 +1159,46 @@ static const char *status_word(uint32_t now, uint8_t *color)
 #define HUD_R    262
 #define HUD_ROW(n) (HUD_Y + 3 + 11 * (n))
 
+/* Both buffers use the same speed row, even when other HUD values
+ * change between frames. The set speed may lose its label to fit. */
+static void draw_speed(const msg_status_t *st)
+{
+    static char current[24], setting[24];
+    static uint32_t speed, set_speed;
+    static uint8_t warp_now, warp_set, skip;
+    static bool warping;
+    static int x;
+    bool active = (st->flags & STF_WARPING) != 0;
+    uint8_t warp = active ? st->warp_now : 0;
+
+    if (!current[0] || active != warping || warp != warp_now || speed != st->speed ||
+        set_speed != st->set_speed || warp_set != st->warp_set) {
+        warping = active;
+        warp_now = warp;
+        warp_set = st->warp_set;
+        speed = st->speed;
+        set_speed = st->set_speed;
+        strcpy(current, warp ? "Warp " : "Speed ");
+        fmt_speed(current + (warp ? 5 : 6), speed, warp);
+        memcpy(setting, "Set ", 4);
+        if (active)
+            *fmt_tenths(setting + 4, warp_set) = '\0';
+        else
+            fmt_speed(setting + 4, set_speed, 0);
+        x = HUD_R - (int)gfx_GetStringWidth(setting);
+        skip = x < HUD_COL + (int)gfx_GetStringWidth(current) + 8 ? 4 : 0;
+        if (skip)
+            x = HUD_R - (int)gfx_GetStringWidth(setting + skip);
+    }
+    text(current, HUD_COL, HUD_ROW(1), warp ? C_LTBLUE : C_WHITE);
+    text(setting + skip, x, HUD_ROW(1), set_speed || active ? C_GREY : C_DIM);
+}
+
 static void draw_hud(uint32_t now)
 {
     char buf[24];
     char *p;
     const msg_status_t *st = &world.st;
-    bool warp = (st->flags & STF_WARPING) && st->warp_now;
     const char *word;
     uint8_t wc;
     unsigned rk_ready, rk_held;
@@ -1155,31 +1218,7 @@ static void draw_hud(uint32_t now)
 
     draw_weapons(HUD_COL + 2, HUD_ROW(0) + 1);
 
-    /* row 2: speed now, and the setting it is heading for */
-    if (warp) {
-        p = buf;
-        memcpy(p, "Warp ", 5);
-        fmt_speed(p + 5, st->speed, st->warp_now);
-    } else {
-        memcpy(buf, "Speed ", 6);
-        fmt_speed(buf + 6, st->speed, 0);
-    }
-    text(buf, HUD_COL, HUD_ROW(1), warp ? C_LTBLUE : C_WHITE);
-    x = HUD_COL + (int)gfx_GetStringWidth(buf) + 8;     /* where "Set" may start */
-    p = buf;
-    memcpy(p, "Set ", 4);
-    p += 4;
-    if (st->flags & STF_WARPING) {   /* "Warp 1.5 (2.8c)" is on the left */
-        p = fmt_tenths(p, st->warp_set);
-        *p = '\0';
-    } else {
-        fmt_speed(p, st->set_speed, 0);
-    }
-    /* fast sublight ("Speed 4581m/s  Set 4581m/s") does not fit the row:
-     * then the setting is shown without its label */
-    p = HUD_R - (int)gfx_GetStringWidth(buf) < x ? buf + 4 : buf;
-    text(p, HUD_R - (int)gfx_GetStringWidth(p), HUD_ROW(1),
-         st->set_speed || (st->flags & STF_WARPING) ? C_GREY : C_DIM);
+    draw_speed(st);
 
     /* row 3: energy (capacitor) and shields */
     text("Energy", HUD_COL, HUD_ROW(2), C_GREY);
@@ -1214,8 +1253,10 @@ static void draw_hud(uint32_t now)
 
 static void draw_overlays(uint32_t now)
 {
-    char buf[40];
-    char *p;
+    static char label[35]; /* 10 digits + 17 literal + 3,3 + NUL */
+    static uint32_t credits;
+    static uint8_t sx, sy;
+    static int width;
     uint8_t i;
     bool chatting = world.chat_open;
     uint8_t shown = chatting ? LOG_LINES : LOG_SHOWN;
@@ -1224,7 +1265,7 @@ static void draw_overlays(uint32_t now)
     /* message log, top-left: newest message bright, older lines dim; with
      * the chat window open, more of it, kept up, and every chat line bright */
     for (i = 0; i < shown; i++) {
-        const log_line_t *l = &world.log[shown - 1 - i];
+        const log_line_t *l = game_log_line(shown - 1 - i);
         if (!l->text[0])
             continue;
         if (!chatting && (uint32_t)(now - world.log_ms) > 12000u)
@@ -1234,16 +1275,22 @@ static void draw_overlays(uint32_t now)
     }
 
     /* sector + credits, bottom-right of the view */
-    p = fmt_u32(buf, world.credits);
-    memcpy(p, " credits  Sector ", 17);
-    p += 17;
-    p = fmt_uint(p, world.sx, 1);
-    *p++ = ',';
-    p = fmt_uint(p, world.sy, 1);
-    *p = '\0';
-    text(buf, VIEW_W - 2 - (int)gfx_GetStringWidth(buf), VIEW_H - 10,
-         (uint32_t)(now - world.credit_flash_ms) < 3000u && world.credit_flash_ms
-             ? C_YELLOW : C_DIM);
+    if (!label[0] || credits != world.credits || sx != world.sx || sy != world.sy) {
+        char *p;
+        credits = world.credits;
+        sx = world.sx;
+        sy = world.sy;
+        p = fmt_u32(label, credits);
+        memcpy(p, " credits  Sector ", 17);
+        p = fmt_uint(p + 17, sx, 1);
+        *p++ = ',';
+        p = fmt_uint(p, sy, 1);
+        *p = '\0';
+        width = (int)gfx_GetStringWidth(label);
+    }
+    text_width(label, VIEW_W - 2 - width, VIEW_H - 10,
+               (uint32_t)(now - world.credit_flash_ms) < 3000u && world.credit_flash_ms
+                   ? C_YELLOW : C_DIM, width);
 
 #if defined(EXPANCE_PROBE) && !defined(DEBUG)   /* no console on hardware */
     text(probe_text[0], 2, VIEW_H - 28, C_YELLOW);
@@ -1451,14 +1498,20 @@ static void play_overlays(int arrow, uint32_t now)
 
 void render_play(uint32_t now)
 {
-    static uint16_t offs[MAX_PRIMS], old_offs[MAX_PRIMS];
+    static uint16_t offs[MAX_PRIMS];
+    /* The diff finishes reading old offsets before tile closure begins. */
+    static union {
+        uint16_t old_offs[MAX_PRIMS];
+        unsigned int box_bits[MAX_PRIMS];
+    } scratch;
+    uint16_t *old_offs = scratch.old_offs;
+    unsigned int *box_bits = scratch.box_bits;
     static uint8_t flag[MAX_PRIMS], box_r0[MAX_PRIMS], box_r1[MAX_PRIMS];
-    static unsigned int box_bits[MAX_PRIMS];
     static tmask_t stale, ovl_new;
     bool warping = (world.st.flags & STF_WARPING) || (world.view_flags & VIEWF_WARP);
     uint8_t b = draw_buf, n, no, i, j, pass;
     int arrow, old_arrow;
-    bool full, grew;
+    bool full, grew, same_view = false;
     PROBE_T0();
 #ifdef EXPANCE_PROBE
     uint32_t tk = probe_ticks(), tk1;
@@ -1468,23 +1521,27 @@ void render_play(uint32_t now)
 #endif
 
     uint32_t sig = world.chat_open ? HUD_SIG_CHAT : hud_signature(now);
-    uint32_t rsig = radar_signature();
+    uint32_t rsig = world.chat_open ? 0 : radar_signature();
     bool hud_ok = sig == hud_sig[b];
     bool radar_ok = hud_ok && (world.chat_open || rsig == radar_sig[b]);
 
+    world.chart_valid = false;
     gfx_SetTextScale(1, 1);
     n = view_offsets(world.view, world.view_len, world.view_count, offs, &arrow);
     TK(PT_SIGS);
 
-    /* overlays, measured: what they would draw and where */
-    memset(ovl_new, 0, sizeof ovl_new);
-    measuring = true;
-    mark = ovl_new;
-    ovl_h = 0x3B1Du;
-    gfx_SetClipRegion(0, 0, VIEW_W, VIEW_H);
-    play_overlays(arrow, now);
-    measuring = false;
-    mark = NULL;
+    /* Warp streaks invalidate the buffer every frame, so there is no
+     * overlay history to measure or save during warp. */
+    if (!warping) {
+        memset(ovl_new, 0, sizeof ovl_new);
+        measuring = true;
+        mark = ovl_new;
+        ovl_h = 0x3B1Du;
+        gfx_SetClipRegion(0, 0, VIEW_W, VIEW_H);
+        play_overlays(arrow, now);
+        measuring = false;
+        mark = NULL;
+    }
     TK(PT_MEASURE);
 
     full = !hud_ok || warping || !vc_valid[b] || vc_gen[b] != sprites_gen;
@@ -1497,29 +1554,30 @@ void render_play(uint32_t now)
     }
 #endif
     if (full) {
-        memset(stale, 0xFF, sizeof stale);
         memset(flag, 1, n);
     } else {
         /* the tiles this buffer has wrong: changed overlays, and ops that
          * are new, gone or changed (walked in step: an inserted or dropped
          * op costs only its own box) */
-        memset(stale, 0, sizeof stale);
         if ((ovl_h & 0xFFFFFFu) != ovl_hash[b]) {
             for (i = 0; i < DT_ROWS; i++)
                 stale[i] = ovl_tiles[b][i] | ovl_new[i];
+        } else {
+            memset(stale, 0, sizeof stale);
         }
-        if (vc_len[b] == world.view_len && vc_count[b] == world.view_count &&
-            !memcmp(vc_ops[b], world.view, world.view_len))
+        same_view = vc_len[b] == world.view_len && vc_count[b] == world.view_count &&
+                    !memcmp(cache.ops[b], world.view, world.view_len);
+        if (same_view)
             no = j = n;                          /* same VIEW: nothing to diff */
         else
-            no = view_offsets(vc_ops[b], vc_len[b], vc_count[b], old_offs, &old_arrow), j = 0;
+            no = view_offsets(cache.ops[b], vc_len[b], vc_count[b], old_offs, &old_arrow), j = 0;
         i = j;
         while (i < no && j < n) {
-            const uint8_t *o = &vc_ops[b][old_offs[i]], *w = &world.view[offs[j]];
+            const uint8_t *o = &cache.ops[b][old_offs[i]], *w = &world.view[offs[j]];
             if (op_same(o, w)) {
                 i++;
                 j++;
-            } else if (i + 1 < no && op_same(&vc_ops[b][old_offs[i + 1]], w)) {
+            } else if (i + 1 < no && op_same(&cache.ops[b][old_offs[i + 1]], w)) {
                 op_tiles(stale, o);                         /* dropped */
                 i++;
             } else if (j + 1 < n && op_same(o, &world.view[offs[j + 1]])) {
@@ -1533,7 +1591,7 @@ void render_play(uint32_t now)
             }
         }
         for (; i < no; i++)
-            op_tiles(stale, &vc_ops[b][old_offs[i]]);
+            op_tiles(stale, &cache.ops[b][old_offs[i]]);
         for (; j < n; j++)
             op_tiles(stale, &world.view[offs[j]]);
 
@@ -1574,9 +1632,14 @@ void render_play(uint32_t now)
                 if (r > box_r1[j])
                     continue;
                 flag[j] = 1;
-                grew = true;
-                for (r = box_r0[j]; r <= box_r1[j]; r++)
+                /* Only newly marked tiles can affect an earlier op.
+                 * Preserve the original eighth-pass full redraw cutoff. */
+                for (r = box_r0[j]; r <= box_r1[j]; r++) {
+                    unsigned int before = stale[r];
                     stale[r] |= bits;
+                    if (before != stale[r] || pass == 7)
+                        grew = true;
+                }
             }
         }
         TK(PT_CLOSURE);
@@ -1661,12 +1724,16 @@ void render_play(uint32_t now)
 #endif
     /* what this buffer now holds */
     vc_valid[b] = !warping;
-    vc_gen[b] = sprites_gen;
-    vc_len[b] = world.view_len;
-    vc_count[b] = world.view_count;
-    memcpy(vc_ops[b], world.view, world.view_len);
-    ovl_hash[b] = ovl_h & 0xFFFFFFu;
-    memcpy(ovl_tiles[b], ovl_new, sizeof ovl_new);
+    if (!warping) {
+        if (!same_view) {
+            vc_gen[b] = sprites_gen;
+            vc_len[b] = world.view_len;
+            vc_count[b] = world.view_count;
+            memcpy(cache.ops[b], world.view, world.view_len);
+        }
+        ovl_hash[b] = ovl_h & 0xFFFFFFu;
+        memcpy(ovl_tiles[b], ovl_new, sizeof ovl_new);
+    }
 
     if (world.chat_open) {
         uint32_t csig = chat_signature(now);
@@ -1700,8 +1767,8 @@ void render_play(uint32_t now)
 #define SY_LIST_X   134
 #define SY_LIST_Y   18
 #define SY_ROW_H    11
-#define SY_VISIBLE  14
 #define SY_VAL_X    54          /* value column, after "Design"/"Fore 1" */
+#define SYS_NOTE_MS 5000u       /* a workshop reply stays up this long */
 
 static const char *part_name(uint8_t id)
 {
@@ -1746,15 +1813,12 @@ static void sy_box(uint8_t s, int x, int y, bool hi)
  * inside the left column (x 4..128), 9 px lines, 8 px if it takes six. */
 #define SY_STAT_W    124
 #define SY_STAT_Y    172
-#define SY_STAT_MAX  8
-
-static char sy_item[SY_STAT_MAX][20];
 static uint8_t sy_item_col[SY_STAT_MAX];
 static uint8_t sy_nitems;
 
 static char *sy_add(const char *label, uint8_t color)
 {
-    char *p = sy_item[sy_nitems];
+    char *p = cache.items[sy_nitems];
     sy_item_col[sy_nitems++] = color;
     strcpy(p, label);
     return p + strlen(p);
@@ -1801,7 +1865,7 @@ static void sy_stats(const msg_design_result_t *r)
     }
 
     for (i = 0; i < sy_nitems; i++) {
-        int w = (int)gfx_GetStringWidth(sy_item[i]);
+        int w = (int)gfx_GetStringWidth(cache.items[i]);
         if (x > 4 && x + w > 4 + SY_STAT_W) {
             x = 4;
             nl++;
@@ -1812,7 +1876,7 @@ static void sy_stats(const msg_design_result_t *r)
     }
     pitch = nl >= 5 ? 8 : 9;
     for (i = 0; i < sy_nitems; i++)
-        text(sy_item[i], xs[i], SY_STAT_Y + line[i] * pitch, sy_item_col[i]);
+        text(cache.items[i], xs[i], SY_STAT_Y + line[i] * pitch, sy_item_col[i]);
 }
 
 static int sy_box_h(uint8_t s)
@@ -1820,6 +1884,8 @@ static int sy_box_h(uint8_t s)
     uint8_t n = shipyard.design.n[s];
     return 3 + 9 * (n ? n : 1);
 }
+
+static void sy_picker(uint32_t now);
 
 void render_shipyard(uint32_t now)
 {
@@ -1832,6 +1898,7 @@ void render_shipyard(uint32_t now)
     const frame_t *f = game_frame(shipyard.design.frame);
 
     frame_begin();
+    world.chart_valid = false;
     draw_starfield(0x5A1Du, (int16_t)(now >> 4), 0, 240);
 
     text("SHIPYARD", 4, 3, C_CYAN);
@@ -1978,8 +2045,12 @@ void render_shipyard(uint32_t now)
     }
 
     /* server verdict + keys */
+    if (shipyard.picking)
+        sy_picker(now);
     if (shipyard.launching)
         text_center("Commissioning...", 221, (now & 256) ? C_GREEN : C_DKGREEN);
+    else if (world.sys_note[0] && (uint32_t)(now - world.sys_note_ms) < SYS_NOTE_MS)
+        text_center(world.sys_note, 221, C_ORANGE);   /* the hardpoint order's answer */
     else if (world.have_result) {
         size_t n = strlen(r->text);
         if (n > 39) n = 39;
@@ -1987,9 +2058,36 @@ void render_shipyard(uint32_t now)
         buf[n] = '\0';
         text_center(buf, 221, r->ok ? C_GREEN : C_RED);
     }
-    text(shipyard.refit ? "arrows edit  ENTER refit  CLEAR back"
+    text(shipyard.refit ? "ALPHA add slot  ENTER refit  CLEAR back"
                         : "arrows edit  DEL clear  ENTER launch", 4, 231, C_DIM);
     frame_end();
+}
+
+/* ALPHA in the shipyard: which section gets a new slot, from the ship's
+ * SYSTEMS (room per section, kits and plates in the hold). */
+static void sy_picker(uint32_t now)
+{
+    const msg_systems_t *sy = &world.systems;
+    uint8_t s;
+    int y = SY_LIST_Y + 24;
+
+    gfx_SetColor(C_PANEL);
+    gfx_FillRectangle(SY_LIST_X - 4, SY_LIST_Y - 2, 320 - SY_LIST_X + 4, SY_VISIBLE * SY_ROW_H + 4);
+    gfx_SetColor(C_CYAN);
+    gfx_Rectangle(SY_LIST_X - 4, SY_LIST_Y - 2, 320 - SY_LIST_X + 4, SY_VISIBLE * SY_ROW_H + 4);
+    text("Add a slot to:", SY_LIST_X, SY_LIST_Y + 2, C_CYAN);
+    for (s = 0; s < NSECT; s++, y += SY_ROW_H) {
+        bool room = world.have_systems && (sy->slot_mask >> s) & 1;
+        if (s == shipyard.pick) {
+            gfx_SetColor(C_DKBLUE);
+            gfx_FillRectangle(SY_LIST_X - 3, y - 2, 320 - SY_LIST_X + 2, SY_ROW_H);
+            text(">", SY_LIST_X, y, (now & 256) ? C_CYAN : C_DKCYAN);
+        }
+        text(section_names[s], SY_LIST_X + 10, y, room ? C_WHITE : C_DIM);
+        text(!world.have_systems ? "..." : room ? "+1 slot" : "full", SY_LIST_X + 100, y,
+             room ? C_GREEN : C_DIM);
+    }
+    text("ENTER fit  CLEAR cancel", SY_LIST_X, y + 6, C_DIM);
 }
 
 /* ---- [graph] map: sector chart + sensors, galaxy grid --------------- */
@@ -2049,11 +2147,17 @@ static char *fmt_ls_long(char *p, float d)
     return p;
 }
 
-static float body_dist(const body_t *b)
+static float body_dist(uint8_t i)
 {
-    float dx = fix_to_ls(b->x - world.st.x), dy = fix_to_ls(b->y - world.st.y);
-    float dz = fix_to_ls(b->z - world.st.z);
-    return sqrtf(dx * dx + dy * dy + dz * dz);
+    chart_body_t *c = &cache.chart.bodies[i];
+    if (!c->have_distance) {
+        const body_t *b = &world.bodies[i];
+        float dx = fix_to_ls(b->x - world.st.x), dy = fix_to_ls(b->y - world.st.y);
+        float dz = fix_to_ls(b->z - world.st.z);
+        c->distance = sqrtf(dx * dx + dy * dy + dz * dz);
+        c->have_distance = true;
+    }
+    return c->distance;
 }
 
 /* Chart position of a point dx, dy (ls from the ship). False if far off. */
@@ -2067,16 +2171,55 @@ static bool chart_xy(float dx, float dy, float scale, int *x, int *y)
     return true;
 }
 
-static void chart_body(const body_t *b, uint8_t i, float scale, bool sel, bool course,
-                       uint32_t now)
+/* Geometry is static within a SECTOR. Distances are lazy because only
+ * the visible list rows and the course footer need them. */
+static void chart_prepare(const map_view_t *mv)
 {
-    int x, y;
-    float rp = (float)b->radius_km * LS_PER_KM * scale;
-    unsigned r = rp > 999.0f ? 999u : (unsigned)rp;
-
-    if (!chart_xy(fix_to_ls(b->x - world.st.x), fix_to_ls(b->y - world.st.y), scale,
-                  &x, &y))
+    uint8_t zoom = mv->zoom < MAP_ZOOMS ? mv->zoom : 0;
+    uint8_t i;
+    bool moved = !world.chart_valid || cache.chart.x != world.st.x || cache.chart.y != world.st.y;
+    /* A galaxy frame can still use distances in the course footer. */
+    bool project = mv->mode != MAP_GALAXY && (moved || cache.chart.zoom != zoom);
+    bool distances = moved || cache.chart.z != world.st.z;
+    if (!project && !distances)
         return;
+    if (project) {
+        cache.chart.scale = (float)CH_R / zoom_ls[zoom];
+        cache.chart.zoom = zoom;
+    } else if (moved) {
+        cache.chart.zoom = MAP_ZOOMS; /* reproject on returning to the chart */
+    }
+    for (i = 0; i < world.nbodies; i++) {
+        chart_body_t *c = &cache.chart.bodies[i];
+        if (distances)
+            c->have_distance = false;
+        if (project) {
+            const body_t *b = &world.bodies[i];
+            float scale = cache.chart.scale;
+            c->visible = chart_xy(fix_to_ls(b->x - world.st.x), fix_to_ls(b->y - world.st.y),
+                                  scale, &c->x, &c->y);
+            if (c->visible) {
+                float rp = (float)b->radius_km * LS_PER_KM * scale;
+                c->radius = rp > 999.0f ? 999u : (unsigned)rp;
+            }
+        }
+    }
+    cache.chart.x = world.st.x;
+    cache.chart.y = world.st.y;
+    cache.chart.z = world.st.z;
+    world.chart_valid = true;
+}
+
+static void chart_body(const body_t *b, uint8_t i, bool sel, bool course, uint32_t now)
+{
+    const chart_body_t *c = &cache.chart.bodies[i];
+    int x, y;
+    unsigned r;
+    if (!c->visible)
+        return;
+    x = c->x;
+    y = c->y;
+    r = c->radius;
     switch (b->kind) {
     case BODY_STAR:
         gfx_SetColor(C_YELLOW);
@@ -2267,7 +2410,7 @@ static void map_footer(void)
             game_body_name(p, world.course_body, false);
             p += strlen(p);
             *p++ = ' ';
-            p = fmt_ls_long(p, body_dist(&world.bodies[world.course_body]));
+            p = fmt_ls_long(p, body_dist(world.course_body));
         } else {
             memcpy(p, "Sector ", 7);
             p = fmt_uint(p + 7, world.course_sx, 1);
@@ -2279,8 +2422,8 @@ static void map_footer(void)
     } else if (world.st.flags & STF_COURSE) {
         text("Course set", 2, 218, C_GREEN);
     }
-    if (world.log[0].text[0]) {
-        const log_line_t *l = &world.log[newest_msg_first_line()];
+    if (game_log_line(0)->text[0]) {
+        const log_line_t *l = game_log_line(newest_msg_first_line());
         text(l->text, 0, 229, channel_color(l->channel));
     }
 }
@@ -2350,13 +2493,17 @@ static void render_tactical_panel(const map_view_t *mv)
 
 static void render_chart(const map_view_t *mv, uint32_t now)
 {
-    static const char *const keys[6] = {
+    static const char *const keys[7] = {
         "ENTER course", "+/- zoom", "2nd scan", "MODE galaxy", "DEL no course",
-        "GRAPH back",
+        "GRAPH back", "<-/-> tactical",
     };
-    char buf[24];
+    const msg_status_t *st = &world.st;
+    /* the patrol's body, when it is in this sector */
+    uint8_t pb = st->patrol_body != PATROL_NONE && st->patrol_sx == world.sx &&
+                 st->patrol_sy == world.sy ? st->patrol_body : PATROL_NONE;
+    char buf[32];
     char *p;
-    float scale = (float)CH_R / zoom_ls[mv->zoom < MAP_ZOOMS ? mv->zoom : 0];
+    float scale = cache.chart.scale;
     uint8_t i, top, lv;
     int y;
 
@@ -2379,7 +2526,7 @@ static void render_chart(const map_view_t *mv, uint32_t now)
     gfx_SetColor(C_PANEL);
     gfx_Circle(CH_CX, CH_CY, CH_R / 2);
     for (i = world.nbodies; i-- > 0;)
-        chart_body(&world.bodies[i], i, scale, i == mv->sel,
+        chart_body(&world.bodies[i], i, i == mv->sel,
                    world.course_set && world.course_sx == world.sx &&
                    world.course_sy == world.sy && world.course_body == i, now);
     chart_contacts(scale, mv->tactical, mv->ship);
@@ -2406,15 +2553,15 @@ static void render_chart(const map_view_t *mv, uint32_t now)
             gfx_FillRectangle(PANEL_X - 1, y - 1, 320 - PANEL_X - 1, 10);
         }
         game_body_name(buf, b, true);
-        text(buf, PANEL_X, y, sel ? C_WHITE : C_GREY);
-        p = fmt_ls_short(buf, body_dist(&world.bodies[b]));
+        text(buf, PANEL_X, y, sel ? C_WHITE : b == pb ? C_YELLOW : C_GREY);
+        p = fmt_ls_short(buf, body_dist(b));
         *p = '\0';
         text(buf, 316 - (int)gfx_GetStringWidth(buf), y, sel ? C_WHITE : C_GREY);
     }
     if (!world.nbodies)
         text("Deep space", PANEL_X, 28, C_DIM);
     if (mv->sel < world.nbodies) {
-        p = fmt_ls_long(buf, body_dist(&world.bodies[mv->sel]));
+        p = fmt_ls_long(buf, body_dist(mv->sel));
         *p = '\0';
         text(buf, PANEL_X, 122, C_YELLOW);
     }
@@ -2426,8 +2573,25 @@ static void render_chart(const map_view_t *mv, uint32_t now)
             lv = world.power.sys[i].level;
     text("Sensors", PANEL_X, 134, C_CYAN);
     bar(PANEL_X + 60, 134, 48, (uint8_t)(lv * 10u), C_CYAN);
-    text("<-/-> tactical", PANEL_X, 144, C_DIM);
-    key_hints(keys, 6, 156);
+    if (st->patrol_body != PATROL_NONE) {
+        /* the patrol: "Vex 0/2 Mars" (destroyed of how many, where), or its
+         * sector when elsewhere; yellow, as the orders and the list entry */
+        memcpy(buf, "Vex ", 4);
+        p = fmt_uint(buf + 4, st->patrol_done, 1);
+        *p++ = '/';
+        p = fmt_uint(p, st->patrol_need, 1);
+        *p++ = ' ';
+        if (pb < world.nbodies) {
+            game_body_name(p, pb, true);
+        } else {
+            p = fmt_uint(p, st->patrol_sx, 1);
+            *p++ = ',';
+            p = fmt_uint(p, st->patrol_sy, 1);
+            *p = '\0';
+        }
+        text(buf, PANEL_X, 144, C_YELLOW);
+    }
+    key_hints(keys, 7, 156);
     map_footer();
 }
 
@@ -2532,6 +2696,7 @@ static void render_galaxy(const map_view_t *mv, uint32_t now)
 void render_map(const map_view_t *mv, uint32_t now)
 {
     frame_begin();
+    chart_prepare(mv);
     if (mv->mode == MAP_GALAXY)
         render_galaxy(mv, now);
     else
@@ -2781,7 +2946,6 @@ void render_panel(uint8_t sel, const char *typing, uint32_t now)
 #define SYS_ROWS_SHOWN 10
 #define SYS_ROW_Y      58
 #define SYS_ROW_H      12
-#define SYS_NOTE_MS    5000u
 
 static const char *const alloy_names[ALLOY_COUNT] = {"Steel", "Titanium", "Durasteel"};
 static const uint8_t alloy_colors[ALLOY_COUNT] = {C_GREY, C_CYAN, C_PURPLE};
@@ -2967,25 +3131,8 @@ void render_systems(uint8_t sel, uint8_t alloy, uint32_t now)
     if (world.sys_note[0] && (uint32_t)(now - world.sys_note_ms) < SYS_NOTE_MS)
         text_center(world.sys_note, y + 11, C_ORANGE);
 
-    if (sy->kits && sel <= sy->count &&
-        !(world.sys_note[0] && (uint32_t)(now - world.sys_note_ms) < SYS_NOTE_MS)) {
-        /* a hardpoint kit in the hold: + adds a slot to the row's section */
-        uint8_t sec = sel ? sy->rows[sel - 1].section : SYS_HULL;
-        p = buf;
-        if (sec < NSECT && (sy->slot_mask & (1u << sec))) {
-            memcpy(p, "ALPHA slot: kit + ", 18);
-            p = fmt_u32(p + 18, sy->slot_plates);
-            memcpy(p, " plates", 7);
-            p += 7;
-        } else {
-            memcpy(p, "Hardpoint kits: ", 16);
-            p = fmt_u32(p + 16, sy->kits);
-        }
-        *p = '\0';
-        text(buf, 4, y + 11, C_GREY);
-    }
     text("ENTER repair  2nd rebuild  DEL stop job", 4, 204, C_DIM);
-    text("+/- alloy   STAT part stats   ALPHA slot", 4, 214, C_DIM);
+    text("+/- alloy   STAT part stats", 4, 214, C_DIM);
     text("<> Cargo tab   WINDOW/CLEAR back", 4, 224, C_DIM);
     frame_end();
 }

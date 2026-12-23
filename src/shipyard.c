@@ -5,7 +5,6 @@
 #include <string.h>
 
 #define CHECK_DELAY_MS 250u
-#define VISIBLE_ROWS   16
 
 shipyard_t shipyard;
 
@@ -102,15 +101,66 @@ static uint8_t cycle_part(uint8_t cur, uint8_t sec, int8_t dir)
     return cur;
 }
 
+/* Hardpoints fitted to the ship (the server resends the saved design):
+ * the same frame here gains the new, empty slots. */
+static void sync_hardpoints(uint32_t now)
+{
+    uint8_t s, i, n;
+    bool grew = false;
+    if (!world.has_saved || world.saved.frame != shipyard.design.frame)
+        return;
+    for (s = 0; s < NSECT; s++) {
+        n = world.saved.n[s] < MAX_SLOTS ? world.saved.n[s] : MAX_SLOTS;
+        if (n <= shipyard.design.n[s])
+            continue;
+        for (i = shipyard.design.n[s]; i < n; i++)
+            shipyard.design.slot[s][i] = 0;
+        shipyard.design.n[s] = n;
+        grew = true;
+    }
+    if (grew) {
+        build_rows();
+        mark_dirty(now);
+    }
+}
+
+/* The section picker: up/down a section, ENTER orders the slot, CLEAR or
+ * ALPHA closes it. */
+static sy_action_t update_picker(void)
+{
+    if (input_pressed(6, kb_Clear) || input_pressed(2, kb_Alpha)) {
+        shipyard.picking = false;
+        return SY_NONE;
+    }
+    if (input_repeat(7, kb_Up))
+        shipyard.pick = (uint8_t)((shipyard.pick + NSECT - 1) % NSECT);
+    if (input_repeat(7, kb_Down))
+        shipyard.pick = (uint8_t)((shipyard.pick + 1) % NSECT);
+    if (input_pressed(6, kb_Enter)) {
+        shipyard.picking = false;
+        return SY_SLOT_ADD;
+    }
+    return SY_NONE;
+}
+
 sy_action_t shipyard_update(uint32_t now)
 {
     int8_t dir = 0;
     uint8_t *slot = NULL;
 
+    sync_hardpoints(now);
+    if (shipyard.picking)
+        return update_picker();
     if (input_pressed(6, kb_Clear))
         return SY_QUIT;
     if (shipyard.launching)
         return SY_NONE;
+    if (shipyard.refit && input_pressed(2, kb_Alpha)) {   /* docked: a ship to fit */
+        uint8_t cs = shipyard_cur_section();
+        shipyard.picking = true;
+        shipyard.pick = cs < NSECT ? cs : 0;
+        return SY_SLOT_QUERY;
+    }
 
     if (input_repeat(7, kb_Up) && shipyard.row > 0)
         shipyard.row--;
@@ -118,8 +168,8 @@ sy_action_t shipyard_update(uint32_t now)
         shipyard.row++;
     if (shipyard.row < shipyard.top)
         shipyard.top = shipyard.row;
-    if (shipyard.row >= shipyard.top + VISIBLE_ROWS)
-        shipyard.top = (uint8_t)(shipyard.row - VISIBLE_ROWS + 1);
+    if (shipyard.row >= shipyard.top + SY_VISIBLE)
+        shipyard.top = (uint8_t)(shipyard.row - SY_VISIBLE + 1);
 
     if (input_repeat(7, kb_Left))
         dir = -1;

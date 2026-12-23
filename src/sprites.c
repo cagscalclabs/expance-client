@@ -13,21 +13,23 @@
 typedef struct {
     uint16_t base, len;
     uint8_t  w, h, flags;
-    bool     loaded;
+    uint8_t  next;  /* zero = unloaded, 1..64 = slot + 1, END = last */
 } slot_t;
 
 /* The pool lives in a temporary RAM AppVar (SPRITE_APPVAR), not in .bss:
  * the toolchain's .bss/heap window is shared with lwIP's 24 KB heap. The OS
  * moves RAM variables when any is created, resized, deleted or archived
- * (EXPSAVE is archived mid-session), so no pointer into it is kept: every
- * access reopens it ("r" to read, "r+" to write) and asks for the data
- * pointer afresh. */
+ * (EXPSAVE is archived mid-session). A draw batch may borrow the pool
+ * only until draw_view returns. Mid-frame pumps only fill the RX ring. */
+#define SLOT_END (SPRITE_SLOTS + 1)
+static uint8_t loaded_head = SLOT_END;
 static slot_t  slots[SPRITE_SLOTS];
 static bool    pool_ready;
 uint8_t        sprites_gen;
 
 void sprites_reset(void)
 {
+    loaded_head = SLOT_END;
     memset(slots, 0, sizeof slots);
     sprites_gen++;
 }
@@ -125,7 +127,7 @@ void sprites_receive(const msg_sprite_t *m)
 {
     uint16_t lo = (uint16_t)(m->base + m->at);
     uint16_t hi = (uint16_t)(lo + m->n);       /* <= SPRITE_POOL (checked) */
-    uint8_t i, h;
+    uint8_t h, *link;
     slot_t *s = &slots[m->slot];
 
     sprites_gen++;
@@ -137,13 +139,18 @@ void sprites_receive(const msg_sprite_t *m)
         return;
     }
 
-    /* any sprite whose bytes this chunk overwrites is gone */
-    for (i = 0; i < SPRITE_SLOTS; i++) {
-        slot_t *o = &slots[i];
-        if (o->loaded && o->base < hi && lo < (uint16_t)(o->base + o->len))
-            o->loaded = false;
+    /* Walk only loaded slots. Remove the destination even if its old
+     * bytes are elsewhere, and invalidate every overlapping range. */
+    link = &loaded_head;
+    while (*link != SLOT_END) {
+        slot_t *o = &slots[*link - 1];
+        if (o == s || (o->base < hi && lo < (uint16_t)(o->base + o->len))) {
+            *link = o->next;
+            o->next = 0;
+        } else {
+            link = &o->next;
+        }
     }
-    s->loaded = false;
     s->base = m->base;
     s->len = m->len;
     s->w = m->w;
@@ -151,21 +158,33 @@ void sprites_receive(const msg_sprite_t *m)
     s->flags = m->flags;
     /* the data pointer is at the handle's offset: seek to the sprite first */
     if (ti_Seek(lo, SEEK_SET, h) != EOF && ti_Write(m->data, m->n, 1, h) == 1 &&
-        (uint32_t)m->at + m->n == m->len && ti_Seek(m->base, SEEK_SET, h) != EOF)
-        s->loaded = rle_ok((const uint8_t *)ti_GetDataPtr(h), m->len, m->w, m->h);
+        (uint32_t)m->at + m->n == m->len && ti_Seek(m->base, SEEK_SET, h) != EOF &&
+        rle_ok((const uint8_t *)ti_GetDataPtr(h), m->len, m->w, m->h)) {
+        s->next = loaded_head;
+        loaded_head = m->slot + 1;
+    }
     ti_Close(h);
 }
 
-void sprites_draw(uint8_t slot, int x, int y)
+void sprites_end_draw(sprite_batch_t *batch)
+{
+    if (batch->handle) {
+        ti_Close(batch->handle);
+        batch->handle = 0;
+        batch->base = NULL;
+    }
+}
+
+void sprites_draw(sprite_batch_t *batch, uint8_t slot, int x, int y)
 {
     const slot_t *s;
-    uint8_t shift, h;
+    uint8_t shift;
     int size;
 
     if (slot >= SPRITE_SLOTS)
         return;
     s = &slots[slot];
-    if (!s->loaded)
+    if (!s->next)
         return;
     shift = (uint8_t)((s->flags >> SPRITE_SCALE_SHIFT) & 3u);
     /* wholly off the viewport: nothing to do */
@@ -173,21 +192,19 @@ void sprites_draw(uint8_t slot, int x, int y)
     if (x >= VIEW_W || y >= VIEW_H || x + size <= 0 || y + ((int)s->h << shift) <= 0)
         return;
     {
-        PROBE_T0();
-        h = ti_Open(SPRITE_APPVAR, "r");
-        if (!h)
-            return;
-        if (ti_Seek(s->base, SEEK_SET, h) == EOF) {
-            ti_Close(h);
-            return;
+        if (!batch->handle) {
+            PROBE_T0();
+            batch->handle = ti_Open(SPRITE_APPVAR, "r");
+            if (!batch->handle)
+                return;
+            batch->base = ti_GetDataPtr(batch->handle);
+            PROBE_LAP(PR_OPEN);
         }
-        PROBE_LAP(PR_OPEN);
 #ifdef EXPANCE_PROBE
         probe_ms[PR_PX] += ((uint32_t)s->w * s->h) << (2 * shift);
 #endif
-        sprite_blit((const uint8_t *)ti_GetDataPtr(h), s->h, x, y, shift,
+        sprite_blit(batch->base + s->base, s->h, x, y, shift,
                     &gfx_vbuffer[0][0], VIEW_H);
-        ti_Close(h);
     }
 }
 
@@ -195,7 +212,7 @@ bool sprites_size(uint8_t slot, int *w, int *h)
 {
     const slot_t *s;
     uint8_t shift;
-    if (slot >= SPRITE_SLOTS || !slots[slot].loaded)
+    if (slot >= SPRITE_SLOTS || !slots[slot].next)
         return false;
     s = &slots[slot];
     shift = (uint8_t)((s->flags >> SPRITE_SCALE_SHIFT) & 3u);
@@ -206,13 +223,13 @@ bool sprites_size(uint8_t slot, int *w, int *h)
 
 bool sprites_slot_loaded(uint8_t slot)
 {
-    return slot < SPRITE_SLOTS && slots[slot].loaded;
+    return slot < SPRITE_SLOTS && slots[slot].next;
 }
 
 uint8_t sprites_loaded(void)
 {
     uint8_t i, n = 0;
     for (i = 0; i < SPRITE_SLOTS; i++)
-        n += slots[i].loaded;
+        n += (slots[i].next != 0);
     return n;
 }

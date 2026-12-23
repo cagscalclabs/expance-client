@@ -251,19 +251,22 @@ net_frame_result_t net_next_frame(uint8_t *type, const uint8_t **payload,
     if (avail < (uint16_t)(PROTO_HDR_LEN + flen))
         return NET_FRAME_NONE;
 
-    /* the frame, out of the ring: at most two pieces */
+    /* Borrow contiguous bytes until the next pump. Only wrapped frames
+     * need a linear copy for the decoder. */
+    const uint8_t *frame;
     i = (uint16_t)((rx_tail + PROTO_HDR_LEN) & RX_RING_MASK);
     if ((uint16_t)(RX_RING_SIZE - i) >= flen) {
-        memcpy(frame_buf, rx_ring + i, flen);
+        frame = rx_ring + i;
     } else {
         uint16_t first = (uint16_t)(RX_RING_SIZE - i);
         memcpy(frame_buf, rx_ring + i, first);
         memcpy(frame_buf + first, rx_ring, (uint16_t)(flen - first));
+        frame = frame_buf;
     }
     rx_tail = (uint16_t)((rx_tail + PROTO_HDR_LEN + flen) & RX_RING_MASK);
 
-    *type = frame_buf[0];
-    *payload = frame_buf + 1;
+    *type = frame[0];
+    *payload = frame + 1;
     *len = (uint16_t)(flen - 1u);
     return NET_FRAME_READY;
 }

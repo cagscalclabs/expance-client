@@ -26,9 +26,18 @@ void sprites_close(void);
 /* Store one SPRITE chunk (already header-checked by proto_decode). */
 void sprites_receive(const msg_sprite_t *m);
 
+/* Zero-initialize once per draw pass. No AppVar mutations until
+ * sprites_end_draw releases the lazily opened pool. */
+typedef struct {
+    uint8_t handle;
+    const uint8_t *base;
+} sprite_batch_t;
+
+void sprites_end_draw(sprite_batch_t *batch);
+
 /* Draw sprite `slot` with its top-left at (x, y); unloaded slots are
  * skipped. Clipped to the VIEW viewport. */
-void sprites_draw(uint8_t slot, int x, int y);
+void sprites_draw(sprite_batch_t *batch, uint8_t slot, int x, int y);
 /* Bumped whenever any slot's pixels or size may have changed: a cached
  * frame drawn with older sprites is stale. */
 extern uint8_t sprites_gen;

@@ -1,8 +1,6 @@
 #include "input.h"
 #include "proto.h"
 
-#include <string.h>
-
 #define REPEAT_DELAY 10 /* frames before auto-repeat starts */
 #define REPEAT_RATE  3  /* frames between repeats */
 
@@ -27,15 +25,19 @@ void input_scan(void)
 {
     uint8_t g, b;
 
-    memcpy(prev, cur, sizeof cur);
     kb_Scan();
     for (g = 1; g < 8; g++) {
         /* a tap that began and ended between two scans still counts as
          * pressed for this one; a key released and pressed again in
          * between counts as a new press */
-        prev[g] &= (uint8_t)~released[g];
+        uint8_t last = cur[g];
+        prev[g] = (uint8_t)(last & ~released[g]);
         cur[g] = (uint8_t)(kb_Data[g] | (seen[g] & ~prev[g]));
         seen[g] = released[g] = 0;
+        /* An idle group already has zero counters. Use last, since a
+         * mid-frame release may have cleared prev before this scan. */
+        if (!(last | cur[g]))
+            continue;
         for (b = 0; b < 8; b++) {
             if (cur[g] & (1u << b)) {
                 if (hold_frames[g][b] < 255)

@@ -73,6 +73,7 @@ typedef struct {
     uint16_t seed;
     uint8_t  nbodies;
     body_t   bodies[PROTO_MAX_BODIES];
+    bool     chart_valid; /* cleared when sector geometry changes */
 
     /* own ship */
     msg_status_t st;
@@ -115,7 +116,8 @@ typedef struct {
     scan_cell_t scan[SCAN_CACHE];
     uint8_t  scan_next;           /* round-robin replacement */
 
-    /* message log, newest at index 0 */
+    /* Circular message log, newest at log_head. */
+    uint8_t log_head;
     log_line_t log[LOG_LINES];
     uint32_t log_ms;
     uint8_t  log_msg;
@@ -135,6 +137,13 @@ typedef struct {
 } world_t;
 
 extern world_t world;
+
+/* Age zero is the most recent line. */
+static inline log_line_t *game_log_line(uint8_t age)
+{
+    uint8_t i = world.log_head + age;
+    return &world.log[i < LOG_LINES ? i : i - LOG_LINES];
+}
 
 void game_reset(void);
 /* Apply one decoded server message. */

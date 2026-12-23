@@ -31,6 +31,11 @@ endif
 # C compiler: clang (CEdev's ez80-clang) or gcc (gcc-ez80, see README):
 #   make COMPILER=gcc
 COMPILER ?= clang
+# Clang's larger binary exceeds the single-program limit with ZX7.
+# Keep quick ZX7 packaging for GCC builds.
+ifeq ($(COMPILER),clang)
+COMPRESSED_MODE ?= zx0
+endif
 
 CFLAGS = -Wall -Wextra -Oz $(TEST_FLAGS)
 LTOFLAGS = -Wall -Wextra -Oz

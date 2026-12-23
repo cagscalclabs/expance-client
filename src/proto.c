@@ -232,6 +232,11 @@ static proto_result_t dec_status(reader_t *r, msg_status_t *m)
     m->grav = rd_u8(r);
     m->grav_dir = rd_u8(r);
     m->grav_flat = clamp100(rd_u8(r));
+    m->patrol_sx = rd_u8(r);
+    m->patrol_sy = rd_u8(r);
+    m->patrol_body = rd_u8(r);
+    m->patrol_done = rd_u8(r);
+    m->patrol_need = rd_u8(r);
     if (r->bad)
         return PROTO_MALFORMED;
     if (m->weapon_sel != 0xFF && m->weapon_sel >= m->nweapons)

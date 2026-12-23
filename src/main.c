@@ -683,6 +683,7 @@ static void leave_session(void)
 static void go_play(void);
 static void go_systems(void);
 static void go_panel(uint8_t id);
+static void send_systems(uint8_t op, uint8_t section, uint8_t slot, uint8_t alloy);
 
 static void update_shipyard(uint32_t now)
 {
@@ -702,6 +703,12 @@ static void update_shipyard(uint32_t now)
         world.have_result = world.have_result && a == SY_CHECK;
         send_frame(proto_enc_design(buf, a == SY_COMMISSION ? 1 : 0,
                                     &shipyard.design), buf);
+    } else if (a == SY_SLOT_QUERY) {   /* the picker: kits, plates, room */
+        world.have_systems = false;
+        world.sys_note[0] = '\0';
+        send_systems(SYS_OP_QUERY, 0, 0, 0);
+    } else if (a == SY_SLOT_ADD) {     /* answered with SYSTEMS: its text says how it went */
+        send_systems(SYS_OP_HARDPOINT, shipyard.pick, 0, 0);
     }
     if (!session_tick(now, 0, false, false))
         return;
@@ -1231,7 +1238,7 @@ static void go_part(uint8_t section, uint8_t slot);
 
 /* Up/down pick a row (the hull, then each part); +/- the alloy to rebuild
  * it in; ENTER repairs, 2nd rebuilds, DEL stops the current job, STAT
- * opens the part's stats, ALPHA fits a hardpoint kit to its section;
+ * opens the part's stats (hardpoints are fitted from the shipyard);
  * left/right: the Cargo tab. Jobs queue on the server and run in the
  * background. */
 static void update_systems(uint32_t now)
@@ -1284,8 +1291,6 @@ static void update_systems(uint32_t now)
             send_systems(SYS_OP_BUILD, sec, slot, sys_alloy);
         else if (input_pressed(1, kb_Del) && sy->job)
             send_systems(SYS_OP_STOP, 0, 0, 0);
-        else if (input_pressed(2, kb_Alpha) && sec != SYS_HULL)
-            send_systems(SYS_OP_HARDPOINT, sec, 0, 0);
         else if (input_pressed(4, kb_Stat) && sec != SYS_HULL) {
             go_part(sec, slot);
             return;

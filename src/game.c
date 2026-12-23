@@ -29,12 +29,14 @@ void game_reset(void)
 
 static void log_push(uint8_t channel, const char *text, uint8_t n, uint8_t name_len)
 {
-    memmove(&world.log[1], &world.log[0], sizeof(log_line_t) * (LOG_LINES - 1));
-    memcpy(world.log[0].text, text, n);
-    world.log[0].text[n] = '\0';
-    world.log[0].channel = channel;
-    world.log[0].msg = world.log_msg;
-    world.log[0].name_len = name_len < n ? name_len : n;
+    log_line_t *line;
+    world.log_head = world.log_head ? world.log_head - 1 : LOG_LINES - 1;
+    line = &world.log[world.log_head];
+    memcpy(line->text, text, n);
+    line->text[n] = '\0';
+    line->channel = channel;
+    line->msg = world.log_msg;
+    line->name_len = name_len < n ? name_len : n;
     world.log_ms = now_ms();
 }
 
@@ -218,6 +220,7 @@ static void apply_sector(const msg_sector_t *s)
     world.nbodies = s->count;
     for (i = 0; i < s->count; i++)
         proto_sector_body(s, i, &world.bodies[i]);
+    world.chart_valid = false;
     world.have_sector = true;
     c = scan_slot(s->sx, s->sy);
     c->flags |= SCAN_KNOWN | SCAN_VISITED;
@@ -237,6 +240,7 @@ static void apply_hit(const msg_event_t *ev, bool dealt, uint32_t now)
     uint8_t d = dealt ? 1 : 0;
     uint8_t chan = dealt ? LOG_DMG_OUT : LOG_DMG_IN;
     bool merge;
+    log_line_t *latest = game_log_line(0);
     const char *what;
     size_t n, m;
 
@@ -244,7 +248,7 @@ static void apply_hit(const msg_event_t *ev, bool dealt, uint32_t now)
         return;
     if (!dealt && (!(dk & DK_SHIELDED) || (dk & (DK_THERMAL | DK_KINETIC | DK_EXPLOSIVE))))
         world.hit_flash[sec] = HIT_FLASH;
-    merge = hit_count[d] && world.log[0].msg == hit_msg[d] && world.log_msg == hit_msg[d] &&
+    merge = hit_count[d] && latest->msg == hit_msg[d] && world.log_msg == hit_msg[d] &&
             (uint32_t)(now - world.log_ms) < 3000u;
     if (!merge)
         hit_count[d] = 0;
@@ -272,8 +276,8 @@ static void apply_hit(const msg_event_t *ev, bool dealt, uint32_t now)
     }
     *p = '\0';
     if (merge) {
-        strcpy(world.log[0].text, buf);
-        world.log[0].channel = chan;
+        strcpy(latest->text, buf);
+        latest->channel = chan;
         world.log_ms = now;
     } else {
         game_log(chan, buf);
@@ -430,9 +434,11 @@ static void pan_view(int dx, int dy)
 static void pred_turn(uint16_t ctl, uint32_t ms, int32_t *ax, int32_t *ay)
 {
     /* deg/s x ms x (277 px/rad x pi/180 / 1000 x 16) = x 0.0773 */
-    int32_t step = (int32_t)world.view_turn * (int32_t)ms * 79 / 1024;
     int yaw = ((ctl & CTL_YAW_RIGHT) ? 1 : 0) - ((ctl & CTL_YAW_LEFT) ? 1 : 0);
     int pitch = ((ctl & CTL_PITCH_UP) ? 1 : 0) - ((ctl & CTL_PITCH_DOWN) ? 1 : 0);
+    if (!yaw && !pitch)
+        return;
+    int32_t step = (int32_t)world.view_turn * (int32_t)ms * 79 / 1024;
     *ax -= yaw * step;                  /* nose right: the world slides left */
     *ay += pitch * step;                /* nose up: the world slides down */
 }

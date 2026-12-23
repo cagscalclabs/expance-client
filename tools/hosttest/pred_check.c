@@ -15,6 +15,7 @@
  * matches the client's, once the last INPUT has reached it (the keys stop
  * at RUN_MS; the run goes on for TAIL_MS, longer than the worst delay).
  */
+#include <assert.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -159,8 +160,28 @@ static double run(int replay, double lo, double hi, double *rate, double *drift)
     return worst;
 }
 
+static void check_log(void)
+{
+    char text[12];
+    game_reset();
+    for (unsigned i = 0; i < 300; i++) {
+        snprintf(text, sizeof text, "%u", i);
+        game_log(CHAN_SYSTEM, text);
+        for (unsigned age = 0; age < LOG_LINES && age <= i; age++) {
+            snprintf(text, sizeof text, "%u", i - age);
+            assert(!strcmp(game_log_line(age)->text, text));
+        }
+    }
+    game_log_chat("Pilot", "A long message wrapping onto the next line.", 0);
+    assert(game_log_line(0)->msg == game_log_line(1)->msg);
+    assert(!game_log_line(0)->name_len && game_log_line(1)->name_len);
+    game_reset();
+    assert(!game_log_line(0)->text[0]);
+}
+
 int main(void)
 {
+    check_log();
     static const double lat[3][3] = {   /* one-way ms lo, hi; worst snap allowed */
         {20, 30, 3}, {30, 80, 3}, {60, 160, 3},
     };
