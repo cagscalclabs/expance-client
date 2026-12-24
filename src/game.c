@@ -408,19 +408,42 @@ static void pan16(uint8_t *p, int d)
     p[1] = (uint8_t)((uint32_t)v >> 8);
 }
 
-/* Move every world-fixed primitive of the stored VIEW by (dx, dy). */
-static void pan_view(int dx, int dy)
+/* d px of a star's pan, for a primitive that moves share / SLIDE_ONE as far */
+static int slide_px(int8_t share, int d)
+{
+    int v = d * share;                  /* (at most 160 x 64) */
+    return (v + (v < 0 ? -SLIDE_ONE / 2 : SLIDE_ONE / 2)) / SLIDE_ONE;
+}
+
+/* Move the stored VIEW from the pan (x0, y0) to (x1, y1): the stars that
+ * far, things near the ship less. The camera swings round the ship, so a
+ * shot at its muzzle stays by it, and the ship itself (share 0) stays put. */
+static void pan_view(int x0, int y0, int x1, int y1)
 {
     uint16_t pos = 0;
-    uint8_t i, sz;
+    uint8_t i, sz, run = 0, left = 0;
+    int dx = x1 - x0, dy = y1 - y0;
     for (i = 0; i < world.view_count && pos < world.view_len; i++, pos += 1u + sz) {
         uint8_t *p = &world.view[pos];
+        while (!left && run <= world.view_nslides) {
+            if (run < world.view_nslides) {
+                int8_t share = (int8_t)world.view_slides[2 * run + 1];
+                left = world.view_slides[2 * run];
+                dx = slide_px(share, x1) - slide_px(share, x0);
+                dy = slide_px(share, y1) - slide_px(share, y0);
+            } else {                   /* past the last run: with the stars */
+                left = 255;
+                dx = x1 - x0;
+                dy = y1 - y0;
+            }
+            run++;
+        }
+        left--;
         sz = proto_op_size(p[0]);
         if (!sz)
             break;
-        if (p[0] == OP_CROSS || p[0] == OP_ARROW ||
-            (i >= world.view_own_at && i < world.view_own_at + world.view_own_n))
-            continue;                  /* camera-fixed: aim point, edge arrow, own ship */
+        if (p[0] == OP_CROSS || p[0] == OP_ARROW)
+            continue;                  /* camera-fixed: aim point, edge arrow */
         pan16(p + 2, dx);
         pan16(p + 4, dy);
         if (p[0] == OP_LINE) {
@@ -492,7 +515,7 @@ void game_predict(uint32_t now)
         if (dy < -PRED_MAX_PX) dy = -PRED_MAX_PX;
     }
     if (dx != pred_dx || dy != pred_dy) {
-        pan_view(dx - pred_dx, dy - pred_dy);
+        pan_view(pred_dx, pred_dy, dx, dy);
         pred_dx = dx;
         pred_dy = dy;
     }
@@ -507,8 +530,8 @@ static void apply_view(const msg_view_t *v, uint32_t now)
     world.view_count = v->count;
     world.view_flags = v->flags;
     world.view_turn = v->turn;
-    world.view_own_at = v->own_at;
-    world.view_own_n = v->own_n;
+    world.view_nslides = v->nslides;
+    memcpy(world.view_slides, v->slides, 2u * v->nslides);
     world.view_in_seq = v->in_seq;
     world.view_in_age = v->in_age;
     pred_dx = pred_dy = 0;              /* fresh bytes: nothing panned yet */

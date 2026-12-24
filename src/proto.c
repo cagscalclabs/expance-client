@@ -237,6 +237,11 @@ static proto_result_t dec_status(reader_t *r, msg_status_t *m)
     m->patrol_body = rd_u8(r);
     m->patrol_done = rd_u8(r);
     m->patrol_need = rd_u8(r);
+    for (i = 0; i < NSECT; i++) {
+        m->shield[i] = rd_u8(r);
+        if (m->shield[i] != SHIELDS_NONE)
+            m->shield[i] = clamp100(m->shield[i]);
+    }
     if (r->bad)
         return PROTO_MALFORMED;
     if (m->weapon_sel != 0xFF && m->weapon_sel >= m->nweapons)
@@ -271,19 +276,25 @@ uint8_t proto_op_size(uint8_t op)
 static proto_result_t dec_view(reader_t *r, msg_view_t *m)
 {
     uint8_t i;
+    uint16_t slid = 0;
     const uint8_t *start;
 
     m->tick = rd_u16(r);
     m->flags = rd_u8(r);
     m->turn = rd_u8(r);
-    m->own_at = rd_u8(r);
-    m->own_n = rd_u8(r);
     m->in_seq = rd_u8(r);
     m->in_age = rd_u16(r);
+    m->nslides = rd_u8(r);
     m->count = rd_u8(r);
-    if (r->bad || m->count > MAX_PRIMS ||
-        (m->own_n && (unsigned)m->own_at + m->own_n > m->count))
+    m->slides = r->p;
+    if (r->bad || m->count > MAX_PRIMS || m->nslides > MAX_SLIDES ||
+        r->left < 2u * m->nslides)
         return PROTO_MALFORMED;
+    for (i = 0; i < m->nslides; i++)
+        slid = (uint16_t)(slid + m->slides[2 * i]);
+    if (slid > m->count)
+        return PROTO_MALFORMED;
+    rd_skip(r, (uint16_t)(2u * m->nslides));
     start = r->p;
     for (i = 0; i < m->count; i++) {
         uint8_t op = rd_u8(r);

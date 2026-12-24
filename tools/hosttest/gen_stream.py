@@ -21,6 +21,7 @@ sim = Sim(Galaxy(7470), training_drones=True)
 pid = sim.add_player("Host")
 for m in ([P.Welcome(P.PROTO_MAJOR, P.PROTO_MINOR, pid, 10, 0, "hi"), sim.palette_msg(pid)]
           + SS.catalog_msgs(None)
+          + SS.parts_msgs(SH.BLUEPRINTS)     # every blueprint home: the catalog again, all of it
           + [P.Challenge(bytes(range(0xA0, 0xB0))),
              P.Tokens(bytes(range(0xC0, 0xC8)), bytes(range(32)))]):
     out.write(P.encode(m))

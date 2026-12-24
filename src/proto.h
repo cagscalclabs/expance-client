@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        23
+#define PROTO_MINOR        25
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -275,7 +275,7 @@
 #define PROTO_TEXT_MAX     96
 
 /* catalog limits kept by the client */
-#define MAX_PARTS          24
+#define MAX_PARTS          32
 #define MAX_FRAMES         6
 #define MAX_TEMPLATES      6
 #define PART_NAME_MAX      16
@@ -366,6 +366,7 @@ typedef struct {
     uint8_t        warp_set, warp_max, warp_now;  /* x10 */
     uint8_t        capacitor, shields, hull;
     wire_section_t sec[NSECT];
+    uint8_t        shield[NSECT];  /* charge of the facet covering each, or SHIELDS_NONE (1.24) */
     uint8_t        weapon_sel;
     uint8_t        nweapons;
     wire_weapon_t  weapons[MAX_WEAPONS];
@@ -417,15 +418,17 @@ typedef struct {
     const uint8_t *entries;
 } msg_longscan_t;
 
+#define MAX_SLIDES 24
+#define SLIDE_ONE  32
 typedef struct {
     uint16_t       tick;      /* view number, echoed in VIEW_ACK */
     uint8_t        flags;
     uint8_t        turn;      /* deg/s the pilot's steering turns at; 0 = no prediction */
-    uint8_t        own_at;    /* prims own_at .. own_at+own_n-1: the own ship */
-    uint8_t        own_n;
     uint8_t        in_seq;    /* the newest INPUT the server had applied */
     uint16_t       in_age;    /* ms its controls had turned the ship by this view */
+    uint8_t        nslides;   /* runs from the first prim: how far each pans */
     uint8_t        count;
+    const uint8_t *slides;    /* nslides x { u8 prims, i8 share of a star's pan / SLIDE_ONE } */
     const uint8_t *prims;     /* validated primitive bytes */
     uint16_t       len;       /* their total length */
 } msg_view_t;

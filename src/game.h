@@ -96,8 +96,8 @@ typedef struct {
     /* latest VIEW (validated primitive bytes) */
     uint8_t  view_flags;
     uint8_t  view_turn;           /* deg/s the pilot's steering turns at; 0 = no prediction */
-    uint8_t  view_own_at;         /* its own-ship primitives (stay put when panned) */
-    uint8_t  view_own_n;
+    uint8_t  view_nslides;        /* how far its primitives pan (msg_view_t.slides) */
+    uint8_t  view_slides[2 * MAX_SLIDES];
     uint8_t  view_in_seq;         /* the INPUT it reflects, applied view_in_age ms */
     uint16_t view_in_age;
     uint8_t  view_count;

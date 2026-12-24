@@ -179,9 +179,48 @@ static void check_log(void)
     assert(!game_log_line(0)->text[0]);
 }
 
+/* A pan moves each primitive by its slide share, however many steps it takes. */
+static void check_slides(void)
+{
+    /* a star after the runs, the own ship (0), a shot (1/2), one astern (-1/2) */
+    static const int8_t want[4] = {0, 16, -16, SLIDE_ONE};
+    static const uint8_t slides[] = {1, 0, 0, 5, 1, 16, 1, (uint8_t)-16};
+    uint8_t prims[4 * 7];
+    proto_msg_t m;
+    uint32_t t;
+    int i;
+    game_reset();
+    game_input_sent(1, 0, 0);
+    game_predict(10);
+    game_input_sent(2, CTL_YAW_RIGHT, 10);
+    for (i = 0; i < 4; i++) {
+        static const uint8_t dot[7] = {OP_DOT, 1, 160, 0, 96, 0, 1};
+        memcpy(prims + 7 * i, dot, 7);
+    }
+    memset(&m, 0, sizeof m);
+    m.type = MSG_VIEW;
+    m.u.view.turn = 60;
+    m.u.view.in_seq = 2;
+    m.u.view.count = 4;
+    m.u.view.nslides = sizeof slides / 2;
+    m.u.view.slides = slides;
+    m.u.view.prims = prims;
+    m.u.view.len = sizeof prims;
+    game_apply(&m, 10);
+    for (t = 20; t <= 210; t += 10)
+        game_predict(t);
+    int star = (int16_t)(world.view[23] | (world.view[24] << 8)) - 160;
+    assert(star < -50 && star > -65);            /* 0.2 s at 60 deg/s: 58 px */
+    for (i = 0; i < 4; i++) {
+        int x = (int16_t)(world.view[7 * i + 2] | (world.view[7 * i + 3] << 8)) - 160;
+        assert(abs(x * SLIDE_ONE - star * want[i]) <= SLIDE_ONE / 2);
+    }
+}
+
 int main(void)
 {
     check_log();
+    check_slides();
     static const double lat[3][3] = {   /* one-way ms lo, hi; worst snap allowed */
         {20, 30, 3}, {30, 80, 3}, {60, 160, 3},
     };

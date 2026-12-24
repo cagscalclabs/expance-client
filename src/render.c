@@ -573,7 +573,7 @@ static char *fmt_range(char *p, uint32_t m)
     return p;
 }
 
-/* Target label under the bracket / beside the arrow. */
+/* Target label under the bracket / beside the arrow (an overlay). */
 static void target_label(int x, int y)
 {
     char buf[24];
@@ -594,23 +594,8 @@ static void target_label(int x, int y)
     text(buf, x - w / 2, y, C_RED);
 }
 
+/* The corners of a target box (its label: target_label). */
 static void draw_bracket(int x, int y, uint8_t h, uint8_t color)
-{
-    int k = h / 3 < 3 ? 3 : h / 3;
-    gfx_SetColor(color);
-    gfx_HorizLine(x - h, y - h, k);
-    gfx_VertLine(x - h, y - h, k);
-    gfx_HorizLine(x + h - k + 1, y - h, k);
-    gfx_VertLine(x + h, y - h, k);
-    gfx_HorizLine(x - h, y + h, k);
-    gfx_VertLine(x - h, y + h - k + 1, k);
-    gfx_HorizLine(x + h - k + 1, y + h, k);
-    gfx_VertLine(x + h, y + h - k + 1, k);
-    target_label(x, y + h + 3);
-}
-
-/* Bracket corners only (no target label), for the map. */
-static void draw_bracket_plain(int x, int y, uint8_t h, uint8_t color)
 {
     int k = h / 3 < 3 ? 3 : h / 3;
     gfx_SetColor(color);
@@ -653,20 +638,22 @@ static void draw_cross(int x, int y, uint8_t s, uint8_t color)
 }
 
 /* Offsets of the ops in a stored VIEW, the arrow left out (it is drawn with
- * the overlays, on top; *arrow gets its offset or -1). */
+ * the overlays, on top). *mark_at gets the offset of the target's marker (its
+ * bracket or arrow), or -1: its label is an overlay either way, being wider
+ * than the marker and changing without it. */
 static uint8_t view_offsets(const uint8_t *v, uint16_t len, uint8_t count,
-                            uint16_t *offs, int *arrow)
+                            uint16_t *offs, int *mark_at)
 {
     uint16_t pos = 0;
     uint8_t n = 0;
-    *arrow = -1;
+    *mark_at = -1;
     while (count-- && pos < len) {
         uint8_t sz = proto_op_size(v[pos]);
         if (!sz || pos + 1u + sz > len)
             break;
-        if (v[pos] == OP_ARROW)
-            *arrow = (int)pos;
-        else
+        if (v[pos] == OP_ARROW || v[pos] == OP_BRACKET)
+            *mark_at = (int)pos;
+        if (v[pos] != OP_ARROW)
             offs[n++] = pos;
         pos = (uint16_t)(pos + 1u + sz);
     }
@@ -811,16 +798,19 @@ static void draw_view(const uint16_t *offs, uint8_t n, const uint8_t *flag)
     sprites_end_draw(&batch);
 }
 
+/* Star streaks in warp. Their length follows the factor actually flown
+ * (warp_now, x10, so a brownout shortens them): dashes at warp 1, most of
+ * the way across the view at warp 9. */
 static void draw_warp_streaks(uint32_t now)
 {
-    uint8_t i;
+    uint8_t i, w = world.st.warp_now > 10 ? world.st.warp_now : 10;
     uint8_t phase = (uint8_t)(now >> 3);
     for (i = 0; i < 28; i++) {
         uint8_t a = (uint8_t)(i * 37 + 11);
         uint8_t d = (uint8_t)((phase + i * 23) & 127);
         int16_t c = icos8(a), s = isin8(a);
         int x0 = VIEW_CX + ((c * d) >> 7), y0 = VIEW_CY + ((s * d) >> 7);
-        int len = 4 + d / 4;
+        int len = 2 + d * w / 64;
         gfx_SetColor(d > 80 ? C_WHITE : C_LTBLUE);
         gfx_Line(x0, y0, x0 + ((c * len) >> 7), y0 + ((s * len) >> 7));
     }
@@ -923,6 +913,61 @@ static void draw_sections(int x, int y, uint32_t now)
     sect_box(SEC_VENTRAL, x + 14, y + 17, 14, 6, now);
     sect_box(SEC_STBD, x + 28, y + 11, 14, 12, now);
     sect_box(SEC_AFT, x + 14, y + 24, 14, 10, now);
+}
+
+/* The shield round the diagram: a band RING_T thick with cut corners. Each
+ * piece is the facet covering that section: fore the top, port and
+ * starboard the sides, aft the bottom, dorsal the upper corners, ventral
+ * the lower. One emitter colours it all. */
+#define RING_W   54
+#define RING_H   44
+#define RING_T   4
+#define RING_CUT 12
+
+/* Its colour (edge: the bright outer line): electric blue, yellow, orange,
+ * red; down: a dim line only. */
+static uint8_t shield_color(uint8_t s, uint8_t *edge)
+{
+    uint8_t c = s > 66 ? C_BLUE : s > 40 ? C_YELLOW : s > 20 ? C_ORANGE : s ? C_RED : C_PANEL;
+    *edge = c == C_BLUE ? C_CYAN : s ? c : C_DIM;
+    return c;
+}
+
+static void draw_shield(int x, int y)
+{
+    const uint8_t *sh = world.st.shield;
+    uint8_t c, e, i, k;
+    if (sh[SEC_FORE] == SHIELDS_NONE)
+        return;
+    for (k = 0; k < 2; k++) {
+        /* fore / aft */
+        int ly = k ? y + RING_H - 1 : y;
+        c = shield_color(sh[k ? SEC_AFT : SEC_FORE], &e);
+        gfx_SetColor(c);
+        gfx_FillRectangle(x + RING_CUT, k ? ly - RING_T + 1 : ly, RING_W - 2 * RING_CUT, RING_T);
+        gfx_SetColor(e);
+        gfx_HorizLine(x + RING_CUT, ly, RING_W - 2 * RING_CUT);
+        /* port / starboard */
+        c = shield_color(sh[k ? SEC_STBD : SEC_PORT], &e);
+        gfx_SetColor(c);
+        gfx_FillRectangle(k ? x + RING_W - RING_T : x, y + RING_CUT, RING_T, RING_H - 2 * RING_CUT);
+        gfx_SetColor(e);
+        gfx_VertLine(k ? x + RING_W - 1 : x, y + RING_CUT, RING_H - 2 * RING_CUT);
+        /* dorsal / ventral: a corner each side, row by row inward */
+        c = shield_color(sh[k ? SEC_VENTRAL : SEC_DORSAL], &e);
+        for (i = 0; i < RING_CUT; i++) {
+            uint8_t in = (uint8_t)(RING_CUT - 1 - i), w = i < 5 ? (uint8_t)(i + 1) : 6;
+            int ry = k ? ly - i : ly + i;
+            if (in + w > RING_T + 2 && i >= RING_CUT - 2)
+                w = (uint8_t)(RING_T + 2 - in);
+            gfx_SetColor(c);
+            gfx_HorizLine(x + in, ry, w);
+            gfx_HorizLine(x + RING_W - in - w, ry, w);
+            gfx_SetColor(e);
+            gfx_SetPixel(x + in, ry);
+            gfx_SetPixel(x + RING_W - 1 - in, ry);
+        }
+    }
 }
 
 static uint8_t weapon_color(uint8_t state)
@@ -1151,10 +1196,10 @@ static const char *status_word(uint32_t now, uint8_t *color)
 }
 
 /* HUD, 48 px under the view:
- *   [damage   ] | weapons                         | radar
- *   [diagram  ] | Speed 50m/s          Set 50m/s  |   (warp: Warp 1.5 (2.8c)  Set 2.0)
- *   [         ] | Energy [===]  Shields [===]     |
- *   Hull 100%   | Ammo 4 +20           Chase cam  |          */
+ *   (shield   ) | weapons                         | radar
+ *   ( [damage]) | Speed 50m/s          Set 50m/s  |   (warp: Warp 1.5 (2.8c)  Set 2.0)
+ *   ( diagram ) | Energy [===]  Shields [===]     |
+ *   (         ) | Ammo 4 +20           Chase cam  |          */
 #define HUD_COL  72
 #define HUD_R    262
 #define HUD_ROW(n) (HUD_Y + 3 + 11 * (n))
@@ -1209,12 +1254,8 @@ static void draw_hud(uint32_t now)
     gfx_SetColor(C_DKCYAN);
     gfx_HorizLine(0, HUD_Y, 320);
 
-    draw_sections(12, HUD_Y + 3, now);
-    text("Hull", 2, HUD_Y + 39, C_GREY);
-    p = fmt_uint(buf, st->hull, 1);
-    *p++ = '%';
-    *p = '\0';
-    text(buf, 38, HUD_Y + 39, st->hull > 60 ? C_GREEN : st->hull > 25 ? C_YELLOW : C_RED);
+    draw_shield(8, HUD_Y + 3);
+    draw_sections(14, HUD_Y + 8, now);
 
     draw_weapons(HUD_COL + 2, HUD_ROW(0) + 1);
 
@@ -1483,13 +1524,20 @@ static uint32_t hud_signature(uint32_t now)
     return (uint32_t)(h & 0xFFFFFFu) | 1u;
 }
 
-/* The overlays over the view, after the VIEW ops: the target arrow, the
- * cockpit struts and the text. Measuring (no drawing) builds ovl_h and the
+/* The overlays over the view, after the VIEW ops: the target's arrow and
+ * label, the cockpit struts and the text. Measuring (no drawing) builds ovl_h and the
  * tiles they cover. */
-static void play_overlays(int arrow, uint32_t now)
+static void play_overlays(int mark_at, uint32_t now)
 {
-    if (arrow >= 0)
-        draw_arrow(world.view[arrow + 2], world.view[arrow + 1]);
+    if (mark_at >= 0) {
+        const uint8_t *p = &world.view[mark_at];
+        int x0, y0, x1, y1;
+        if (p[0] == OP_ARROW)
+            draw_arrow(p[2], p[1]);
+        else if (op_rect(p, &x0, &y0, &x1, &y1) &&
+                 x1 >= 0 && y1 >= 0 && x0 < VIEW_W && y0 < VIEW_H)
+            target_label((x0 + x1) / 2, y1 + 3);
+    }
     if (!(world.st.flags & STF_THIRD))
         draw_cockpit();
     gfx_SetClipRegion(0, 0, 320, 240);
@@ -1510,7 +1558,7 @@ void render_play(uint32_t now)
     static tmask_t stale, ovl_new;
     bool warping = (world.st.flags & STF_WARPING) || (world.view_flags & VIEWF_WARP);
     uint8_t b = draw_buf, n, no, i, j, pass;
-    int arrow, old_arrow;
+    int mark_at, old_mark;
     bool full, grew, same_view = false;
     PROBE_T0();
 #ifdef EXPANCE_PROBE
@@ -1527,7 +1575,7 @@ void render_play(uint32_t now)
 
     world.chart_valid = false;
     gfx_SetTextScale(1, 1);
-    n = view_offsets(world.view, world.view_len, world.view_count, offs, &arrow);
+    n = view_offsets(world.view, world.view_len, world.view_count, offs, &mark_at);
     TK(PT_SIGS);
 
     /* Warp streaks invalidate the buffer every frame, so there is no
@@ -1538,7 +1586,7 @@ void render_play(uint32_t now)
         mark = ovl_new;
         ovl_h = 0x3B1Du;
         gfx_SetClipRegion(0, 0, VIEW_W, VIEW_H);
-        play_overlays(arrow, now);
+        play_overlays(mark_at, now);
         measuring = false;
         mark = NULL;
     }
@@ -1570,7 +1618,7 @@ void render_play(uint32_t now)
         if (same_view)
             no = j = n;                          /* same VIEW: nothing to diff */
         else
-            no = view_offsets(cache.ops[b], vc_len[b], vc_count[b], old_offs, &old_arrow), j = 0;
+            no = view_offsets(cache.ops[b], vc_len[b], vc_count[b], old_offs, &old_mark), j = 0;
         i = j;
         while (i < no && j < n) {
             const uint8_t *o = &cache.ops[b][old_offs[i]], *w = &world.view[offs[j]];
@@ -1669,7 +1717,7 @@ void render_play(uint32_t now)
     TK(PT_CLEAR);
     if (!full)
         only = stale;                    /* unchanged overlays elsewhere: on screen */
-    play_overlays(arrow, now);
+    play_overlays(mark_at, now);
     only = NULL;
     TK(PT_OVL);
 
@@ -1709,7 +1757,7 @@ void render_play(uint32_t now)
                 memset(flag, 1, n);
                 gfx_SetClipRegion(0, 0, VIEW_W, VIEW_H);
                 draw_view(offs, n, flag);
-                play_overlays(arrow, now);
+                play_overlays(mark_at, now);
             }
         }
         checked++;
@@ -2271,7 +2319,7 @@ static void chart_body(const body_t *b, uint8_t i, bool sel, bool course, uint32
     if (sel) {
         unsigned h = (r < 4 ? 4 : r) + 3;
         if (h > 60) h = 60;
-        draw_bracket_plain(x, y, (uint8_t)h, C_YELLOW);
+        draw_bracket(x, y, (uint8_t)h, C_YELLOW);
     }
 }
 
@@ -2349,7 +2397,7 @@ static void chart_contacts(float scale, bool tactical, uint16_t sel)
                 gfx_Rectangle(x - 4, y - 4, 9, 9);
             }
             if (id == sel)
-                draw_bracket_plain(x, y, 8, C_YELLOW);
+                draw_bracket(x, y, 8, C_YELLOW);
         } else {
             gfx_FillRectangle(x - 1, y - 1, 3, 3);
         }
