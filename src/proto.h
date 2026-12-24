@@ -144,6 +144,7 @@
 #define REJECT_NAME_IN_USE 4
 #define REJECT_LOGIN_FAILED 5
 #define REJECT_NAME_OWNED  6
+#define REJECT_RESTARTING  7   /* the nightly restart: also sent mid-game */
 
 #define WELCOME_HAS_DESIGN 0x01
 

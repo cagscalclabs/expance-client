@@ -1101,6 +1101,7 @@ const char *proto_reject_reason(uint8_t reason)
     case REJECT_NAME_IN_USE: return "Callsign already in use";
     case REJECT_LOGIN_FAILED: return "Sign-in failed";
     case REJECT_NAME_OWNED:  return "Callsign belongs to another account";
+    case REJECT_RESTARTING:  return "Server restarting";
     default:                 return "Rejected by server";
     }
 }
