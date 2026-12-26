@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        32
+#define PROTO_MINOR        34
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -28,7 +28,7 @@
 #define PROTO_NAME_MAX     16
 #define PROTO_MAX_BODIES   32
 #define NSECT              6
-#define MAX_SLOTS          4
+#define MAX_SLOTS          5    /* (1.34: the heavy ships') */
 #define MAX_WEAPONS        8
 #define MAX_CONTACTS       16
 #define MAX_SCAN           49
@@ -98,6 +98,8 @@
 #define ACT_CLOAK          15  /* tactical [alpha]: the cloaking device on / off (1.26) */
 #define ACT_INTERPOSE      16  /* map [alpha]: the QI Drive jumps to the course (1.27) */
 #define ACT_MULTI_TARGET   17  /* [apps]: lock one ship, or as many as the sensors keep (1.32) */
+#define ACT_SHIELDS_EQUAL  18  /* [(]: share the shields' charge between the sides (1.33) */
+#define ACT_SHIELDS_HIT    19  /* [)]: ... or send it to those under attack */
 #define PART_QI_DRIVE      30
 
 /* POWER_SET / POWER systems */
@@ -294,7 +296,7 @@
 #define PROTO_TEXT_MAX     96
 
 /* catalog limits kept by the client */
-#define MAX_PARTS          32
+#define MAX_PARTS          40
 #define MAX_FRAMES         6
 #define MAX_TEMPLATES      6
 #define PART_NAME_MAX      16
@@ -608,7 +610,7 @@ typedef struct {
 } msg_ui_t;
 
 /* SYSTEMS: every part's alloy and health and the workshop job. */
-#define SYSTEMS_MAX      24
+#define SYSTEMS_MAX      30
 #define SYSTEMS_TEXT_MAX 60
 #define SYS_HULL         0xFF   /* section of the hull row */
 #define SYS_OP_QUERY     0

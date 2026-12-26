@@ -2351,13 +2351,19 @@ static void sy_schematic(void)          /* nose up */
 {
     int mid = 28 + sy_box_h(SEC_FORE) + 12, bot = mid + sy_box_h(SEC_DORSAL) + 11;
     int y = bot + sy_box_h(SEC_VENTRAL) + 12;
+    bool tall = y + sy_box_h(SEC_AFT) > SY_KEYS_Y;  /* 5 slots a section: ventral goes under port */
 
     sy_box(SEC_FORE, 46, 28);
     sy_box(SEC_PORT, 4, mid);
     sy_box(SEC_DORSAL, 46, mid);
     sy_box(SEC_STBD, 88, mid);
-    sy_box(SEC_VENTRAL, 46, bot);
-    sy_box(SEC_AFT, 46, y);
+    if (tall) {
+        sy_box(SEC_VENTRAL, 4, mid + sy_box_h(SEC_PORT) + 11);
+        sy_box(SEC_AFT, 46, bot);
+    } else {
+        sy_box(SEC_VENTRAL, 46, bot);
+        sy_box(SEC_AFT, 46, y);
+    }
 }
 
 /* One row of the list: its label and value, "< >" when selected (where
@@ -2554,7 +2560,8 @@ void render_shipyard(uint32_t now)
             uint8_t pid = shipyard.design.slot[s][i];
             memcpy(buf, "Slot ", 5);
             *fmt_uint(buf + 5, i + 1u, 1) = '\0';
-            sy_row((uint8_t)(SY_ROW_SLOTS + i), SY_SLOT_Y + i * SY_ROW_H, buf, part_name(pid),
+            sy_row((uint8_t)(SY_ROW_SLOTS + i),
+                   SY_SLOT_Y + i * (shipyard.design.n[s] > 4 ? SY_ROW_H - 2 : SY_ROW_H), buf, part_name(pid),
                    pid ? C_WHITE : C_DIM, now);
         }
         sy_details(f);

@@ -875,6 +875,10 @@ static void update_play(uint32_t now)
         send_action(ACT_ENGAGE);
     if (input_pressed(3, kb_Apps))       /* one target, or several */
         send_action(ACT_MULTI_TARGET);
+    if (input_pressed(4, kb_LParen))     /* shields: all sides alike, or to those hit */
+        send_action(ACT_SHIELDS_EQUAL);
+    if (input_pressed(5, kb_RParen))
+        send_action(ACT_SHIELDS_HIT);
     if (input_pressed(3, kb_1))          /* combat modes (kept; used while engaged) */
         send_action(ACT_MODE_ATK_Z80);
     if (input_pressed(4, kb_2))
