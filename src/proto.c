@@ -251,6 +251,9 @@ DECODER dec_status(reader_t *r, msg_status_t *m)
             m->shield[i] = clamp100(m->shield[i]);
     }
     m->gas = rd_u8(r);
+    m->multi = rd_u8(r);
+    for (i = 0; i < EXTRA_MAX; i++)
+        m->extra[i] = rd_u16(r);
     if (r->bad)
         return PROTO_MALFORMED;
     if (m->weapon_sel != 0xFF && m->weapon_sel >= m->nweapons)

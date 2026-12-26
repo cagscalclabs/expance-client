@@ -873,6 +873,8 @@ static void update_play(uint32_t now)
         send_action(ACT_NEXT_WEAPON);
     if (input_pressed(3, kb_GraphVar))   /* engage the next contact, or let go */
         send_action(ACT_ENGAGE);
+    if (input_pressed(3, kb_Apps))       /* one target, or several */
+        send_action(ACT_MULTI_TARGET);
     if (input_pressed(3, kb_1))          /* combat modes (kept; used while engaged) */
         send_action(ACT_MODE_ATK_Z80);
     if (input_pressed(4, kb_2))
@@ -1244,12 +1246,13 @@ static void update_panel(uint32_t now)
         return;
     } else if (input_pressed(6, kb_Clear) ||
                (panel_class == UI_CLASS_SENSORS && input_pressed(2, kb_Math)) ||
-               (panel_class != UI_CLASS_CARGO &&
-                input_pressed(1, panel_class == UI_CLASS_CARGO &&
-                               panel_sub == UI_SUB_MISSIONS ? kb_Graph : kb_Yequ))) {
+               input_pressed(1, panel_class != UI_CLASS_CARGO ? kb_Yequ
+                                : panel_sub == UI_SUB_MISSIONS ? kb_Graph : kb_Window)) {
+        /* (the key that opened it closes it: [window] the hold, [graph] the missions) */
         send_panel(PK_CLOSE, 0, NULL);
-        if (panel_class == UI_CLASS_CARGO && panel_sub == UI_SUB_HOLD)
-            go_systems();
+        if (panel_class == UI_CLASS_CARGO && panel_sub == UI_SUB_HOLD &&
+            !input_pressed(1, kb_Window))
+            go_systems();            /* [clear]: one step back */
         else
             go_play();
         return;

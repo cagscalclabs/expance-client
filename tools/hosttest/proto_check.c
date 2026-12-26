@@ -222,19 +222,19 @@ int main(int argc, char **argv)
                     printf("PART: upgrade level past its top\n");
                     return 1;
                 }
-        } else if (m.type == MSG_PANEL) {
-            const msg_panel_t *pn = &m.u.panel;
+        } else if (m.type == MSG_UI) {
+            const msg_ui_t *pn = &m.u.ui;
             panels++;
-            printf("PANEL %u tab %u/%u flags 0x%02x: \"%s\" [%s] rows %u+%u of %u, sel %u, "
-                   "\"%s\"\n", pn->panel, pn->tab, pn->ntabs, pn->flags, pn->title, pn->corner,
+            printf("UI %u/%u tab %u/%u flags 0x%02x: \"%s\" [%s] rows %u+%u of %u, sel %u, "
+                   "\"%s\"\n", pn->class_, pn->sub, pn->tab, pn->ntabs, pn->flags, pn->title, pn->corner,
                    pn->first, pn->nrows, pn->total, pn->sel, pn->note);
-            if (pn->nrows && (pn->flags & PANEL_F_SEL) &&
+            if (pn->nrows && (pn->flags & UI_F_SEL) &&
                 (pn->sel < pn->first || pn->sel >= pn->first + pn->nrows)) {
-                printf("PANEL: the selected row is outside the rows sent\n");
+                printf("UI: the selected row is outside the rows sent\n");
                 return 1;
             }
             if (pn->first + pn->nrows > pn->total || (pn->ntabs && pn->tab >= pn->ntabs)) {
-                printf("PANEL: window or tab out of range\n");
+                printf("UI: window or tab out of range\n");
                 return 1;
             }
         } else if (m.type == MSG_SYSTEMS) {

@@ -753,8 +753,9 @@ static void draw_cross(int x, int y, uint8_t s, uint8_t color)
     gfx_SetPixel((uint24_t)x, (uint8_t)y);
 }
 
-/* A VIEW's markers: the target's (red or green) and the missions' arrows. */
-#define MARKS_MAX 2
+/* A VIEW's markers: the target's (red or green), and the arrows of the
+ * missions and of the other locked ships. */
+#define MARKS_MAX (2 + EXTRA_MAX)
 typedef struct {
     int      target;             /* offset of its bracket or arrow, or -1 */
     uint8_t  n;
@@ -1286,6 +1287,21 @@ static bool rockets_left(unsigned *ready, unsigned *held)
     return part != 0;
 }
 
+/* The color of the box round a locked ship: the target's white, the others'
+ * (multi-target) orange; 0: not locked. */
+static uint8_t lock_color(uint16_t id)
+{
+    uint8_t i;
+    if (!id)
+        return 0;
+    if (id == world.st.target_id)
+        return C_WHITE;
+    for (i = 0; i < EXTRA_MAX; i++)
+        if (id == world.st.extra[i])
+            return C_ORANGE;
+    return 0;
+}
+
 /* Radar: forward is up, rx right; elevation drawn as a stem. */
 static void draw_radar(int cx, int cy, uint8_t r)
 {
@@ -1326,14 +1342,24 @@ static void draw_radar(int cx, int cy, uint8_t r)
         gfx_SetColor(col);
         gfx_FillRectangle(px - 1, py + stem - 1, kind == CK_ROCKET ? 2 : 3,
                           kind == CK_ROCKET ? 2 : 3);
-        if (id && id == world.st.target_id) {
-            gfx_SetColor(C_WHITE);
+        col = lock_color(id);
+        if (col) {
+            gfx_SetColor(col);
             gfx_Rectangle(px - 3, py + stem - 3, 7, 7);
         }
     }
     gfx_SetColor(C_CYAN);
     gfx_SetPixel((uint24_t)cx, (uint8_t)cy);
     gfx_SetClipRegion(0, 0, 320, 240);
+}
+
+static uint8_t extra_locks(void)
+{
+    uint8_t i, n = 0;
+    for (i = 0; i < EXTRA_MAX; i++)
+        if (world.st.extra[i])
+            n++;
+    return n;
 }
 
 /* Status words for the HUD: the most urgent condition, in plain words. */
@@ -1389,7 +1415,16 @@ static const char *status_word(uint32_t now, uint8_t *color)
         static const char *const modes[3] = { "ATK Z80", "ATK eZ80", "DEFENSE" };
         uint8_t m = (uint8_t)((world.st.flags2 & STF2_MODE) >> STF2_MODE_SHIFT);
         *color = m == 2 ? C_CYAN : C_ORANGE;
-        return m < 3 ? modes[m] : "Engaged";
+        if (m >= 3)
+            return "Engaged";
+        if (world.st.multi) {        /* multi-target: how many are locked */
+            static char buf[14];
+            strcpy(buf, modes[m]);
+            strcat(buf, " x");
+            *fmt_uint(buf + strlen(buf), 1u + extra_locks(), 1) = '\0';
+            return buf;
+        }
+        return modes[m];
     }
     if (f & STF_COURSE) {
         *color = C_GREEN;
@@ -1775,7 +1810,7 @@ static void draw_hist_panel(void)
 
 #define HUD_MIX(b) MIX(h, b)
 
-/* What the radar shows, hashed: the contacts and the locked target. */
+/* What the radar shows, hashed: the contacts and the locked ships. */
 static uint32_t radar_signature(void)
 {
     unsigned h = 0x2C5Fu;
@@ -1784,6 +1819,10 @@ static uint32_t radar_signature(void)
     HUD_MIX(world.ncontacts);
     HUD_MIX(world.st.target_id & 0xFF);
     HUD_MIX(world.st.target_id >> 8);
+    for (n = 0; n < EXTRA_MAX; n++) {
+        HUD_MIX(world.st.extra[n] & 0xFF);
+        HUD_MIX(world.st.extra[n] >> 8);
+    }
     for (p = world.contacts, n = (unsigned)world.ncontacts * CONTACT_BYTES; n--; p++)
         HUD_MIX(*p);
     return (uint32_t)(h & 0xFFFFFFu) | 1u;
@@ -1819,6 +1858,8 @@ static void hud_signature(unsigned *sig, uint32_t now)
     word = status_word(now, &i);                /* (with the ammunition) */
     HUD_MIX((unsigned)word);
     HUD_MIX(i);
+    HUD_MIX(st->flags2 & STF2_MODE);            /* (multi-target: one buffer for all) */
+    HUD_MIX(st->multi ? extra_locks() + 1 : 0);
     sig[HP_STATUS] = h;
     h = 0x5A17u;
     HUD_MIX_FROM(speed, capacitor);
@@ -2791,8 +2832,9 @@ static void chart_contacts(float scale, bool tactical, uint16_t sel)
         gfx_SetColor(contact_color(kind));
         if (tactical && is_ship(kind)) {
             gfx_FillRectangle(x - 2, y - 2, 5, 5);
-            if (id && id == world.st.target_id) {
-                gfx_SetColor(C_WHITE);
+            uint8_t lock = lock_color(id);
+            if (lock) {
+                gfx_SetColor(lock);
                 gfx_Rectangle(x - 4, y - 4, 9, 9);
             }
             if (id == sel)
@@ -2903,7 +2945,7 @@ static void render_tactical_panel(const map_view_t *mv)
     for (i = 0; i < LIST_ROWS && top + i < n; i++) {
         const uint8_t *c = &world.contacts[idx[top + i] * CONTACT_BYTES];
         bool is_sel = contact_id(c) == mv->ship;
-        bool locked = contact_id(c) == world.st.target_id;
+        bool locked = lock_color(contact_id(c)) != 0;
         int y = 28 + i * 10;
         if (is_sel) {
             sel = c;
@@ -2938,7 +2980,7 @@ static void render_tactical_panel(const map_view_t *mv)
         p = buf;
         memcpy(p, "Hull ", 5);
         p = fmt_hull(p + 5, sel[11]);
-        if (contact_id(sel) == world.st.target_id) {
+        if (lock_color(contact_id(sel))) {
             memcpy(p, " LOCK", 5);       /* (14 columns: PANEL_COLS) */
             p += 5;
         }
