@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        25
+#define PROTO_MINOR        31
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -66,6 +66,7 @@
 #define MSG_SYSTEMS_OP     0x19
 #define MSG_CHAT_SEND      0x1A
 #define MSG_PANEL_OP       0x1B
+#define MSG_UI_ACK         0x1C   /* replaces MSG_PANEL_OP (protocol 1.31) */
 #define MSG_DESIGN         0x20
 #define MSG_ASSET          0x21
 #define MSG_ASSET_MANIFEST 0x22
@@ -94,6 +95,9 @@
 #define ACT_MODE_ATK_Z80   12  /* [1]: engaged, turn the selected weapon to bear */
 #define ACT_MODE_ATK_EZ80  13  /* [2]: engaged, you steer; what bears is selected and fires */
 #define ACT_MODE_DEFENSE   14  /* [3]: engaged, the strongest shield toward the enemy */
+#define ACT_CLOAK          15  /* tactical [alpha]: the cloaking device on / off (1.26) */
+#define ACT_INTERPOSE      16  /* map [alpha]: the QI Drive jumps to the course (1.27) */
+#define PART_QI_DRIVE      30
 
 /* POWER_SET / POWER systems */
 #define SYS_ENGINES        0
@@ -136,6 +140,8 @@
 #define MSG_SYSTEMS        0xA6
 #define MSG_PART           0xA7
 #define MSG_PANEL          0xA8
+#define MSG_HINT           0xA9
+#define MSG_UI             0xAA   /* replaces MSG_PANEL (protocol 1.31) */
 
 /* REJECT reasons */
 #define REJECT_BAD_VERSION 1
@@ -184,8 +190,15 @@
 #define STF2_MODE          0x18   /* combat mode (>> STF2_MODE_SHIFT): 0 ATK Z80, 1 ATK eZ80, 2 DEFENSE */
 #define STF2_MODE_SHIFT    3
 #define STF2_COLLIDE       0x20   /* on course into a body, nearly too fast to stop (1.23) */
+#define STF2_CLOAKED       0x40   /* hidden by the cloaking device (1.26) */
+#define STF2_CLOAK_WAIT    0x80   /* cloak on, but shown until the guns are cold */
+#define READ_ERR           255    /* a hull (CONTACTS, target_hull) or hostiles (LONGSCAN)
+                                   * the sensors fail to read (void space, 1.26) */
 
 #define SHIELDS_NONE       255
+#define GAS_NONE           255    /* STATUS gas: no reactor that burns it */
+#define GAS_INTAKE         0x80   /* ... collecting */
+#define GAS_NA             0xFFFFu
 
 /* weapon states */
 #define WS_OK              0
@@ -226,6 +239,10 @@
 #define VIEWF_THIRD        0x01
 #define VIEWF_TARGET       0x02
 #define VIEWF_WARP         0x04
+#define VIEWF_GLOW         0x08     /* a glow_t's fields follow the counts (1.26) */
+#define GLOW_RINGS         9
+#define GLOW_BYTES         14
+#define GLOW_R_MAX         800
 #define OP_LINE            1
 #define OP_DOT             2
 #define OP_DISC            3
@@ -382,6 +399,7 @@ typedef struct {
     uint8_t        patrol_sx, patrol_sy;  /* the patrol mission's sector (1.23) */
     uint8_t        patrol_body;    /* its body there; PATROL_NONE: no patrol */
     uint8_t        patrol_done, patrol_need;  /* Vex destroyed of how many */
+    uint8_t        gas;                       /* % of the tank | GAS_INTAKE; GAS_NONE (1.26) */
 } msg_status_t;
 #define PATROL_NONE 0xFF
 #define GRAV_YELLOW 66             /* grav from here: yellow line, ... */
@@ -419,6 +437,14 @@ typedef struct {
     const uint8_t *entries;
 } msg_longscan_t;
 
+/* The light that fills space near a star (1.26): `ambient` everywhere, and
+ * GLOW_RINGS rings from r0 out to r round (x, y), toward `core` (r 0: none). */
+typedef struct {
+    int16_t  x, y;
+    uint16_t r0, r;
+    uint8_t  core[3], ambient[3];
+} glow_t;
+
 #define MAX_SLIDES 24
 #define SLIDE_ONE  32
 typedef struct {
@@ -432,6 +458,7 @@ typedef struct {
     const uint8_t *slides;    /* nslides x { u8 prims, i8 share of a star's pan / SLIDE_ONE } */
     const uint8_t *prims;     /* validated primitive bytes */
     uint16_t       len;       /* their total length */
+    glow_t         glow;      /* if flags & VIEWF_GLOW */
 } msg_view_t;
 
 #define CONTACT_BYTES 12      /* u16 id, u8 kind, i8 rx ry rz, u32 range, u8 bearing, u8 hull */
@@ -448,6 +475,7 @@ typedef struct {
 
 typedef struct {
     uint16_t      gen, gen_max, demand, cap, cap_max;   /* tenths */
+    uint16_t      gas, gas_min;     /* kg aboard, minutes it lasts; GAS_NA (1.26) */
     uint8_t       n;
     wire_system_t sys[MAX_SYSTEMS];
 } msg_power_t;
@@ -493,6 +521,8 @@ typedef struct {
 #define PANEL_STATION    1
 #define PANEL_CARGO      2
 #define PANEL_SPACE      3
+#define PANEL_MISSIONS   4   /* the chart's third page: Sector | Tactical | Missions (1.28) */
+#define PANEL_INTEL      5   /* [math]: the locked ship, scanned (1.30) */
 #define PK_OPEN          0
 #define PK_SELECT        1
 #define PK_TAB           2
@@ -513,6 +543,35 @@ typedef struct {
 #define PROW_TEXT        0x10   /* ENTER types a line for it */
 #define PANEL_TEXT_MAX   16
 
+/* MSG_UI class and sub codes (protocol 1.31) */
+#define UI_CLASS_DOCK      1
+#define UI_CLASS_CARGO     2
+#define UI_CLASS_SENSORS   3
+#define UI_CLASS_POWER     4
+#define UI_CLASS_SYSTEMS   5
+#define UI_CLASS_MAP       6
+
+#define UI_SUB_STATION     1
+#define UI_SUB_WAYPOINT    2
+#define UI_SUB_SPACE       3
+#define UI_SUB_HOLD        4
+#define UI_SUB_MISSIONS    5
+#define UI_SUB_SCAN        6
+
+#define UI_F_SEL           0x01
+#define UI_F_REFIT         0x02   /* open the shipyard */
+#define UI_TEXT_MAX        PANEL_TEXT_MAX
+
+/* MSG_UI keymask bits */
+#define UI_KEY_SELECT      0x01
+#define UI_KEY_TAB         0x02
+#define UI_KEY_ADD         0x04
+#define UI_KEY_SUB         0x08
+#define UI_KEY_ENTER       0x10
+#define UI_KEY_DEL         0x20
+#define UI_KEY_SECOND      0x40
+#define UI_KEY_TYPE        0x80
+
 typedef struct {
     uint8_t flags;
     char    cells[PANEL_CELL_MAX + 1];
@@ -530,6 +589,20 @@ typedef struct {
     char        detail[105], note[53], keys[121];
 } msg_panel_t;
 
+/* MSG_UI (0xAA, protocol 1.31): same layout as PANEL but with class_/sub/keymask
+ * added; class_ routes to the right screen, sub names the specific view. */
+typedef struct {
+    uint8_t class_, sub, tab, ntabs;
+    char        tabs[PANEL_TABS_MAX][PANEL_TAB_LEN + 1];
+    uint8_t     sel, flags, keymask;
+    char        title[27], corner[19], info[53];
+    uint8_t     ncols, cols[PANEL_COLS_MAX];
+    char        heads[53];
+    uint8_t     total, first, nrows;
+    panel_row_t rows[PANEL_ROWS_MAX];
+    char        detail[105], note[53], keys[121];
+} msg_ui_t;
+
 /* SYSTEMS: every part's alloy and health and the workshop job. */
 #define SYSTEMS_MAX      24
 #define SYSTEMS_TEXT_MAX 60
@@ -542,17 +615,18 @@ typedef struct {
 #define SYS_OP_UPGRADE   5      /* alloy byte: the stat */
 #define SYS_OP_LOAD      6      /* alloy byte: the MARKET item */
 #define SYS_OP_HARDPOINT 7      /* section: where the new slot goes */
+#define SYS_OP_STOP_SLOT 8      /* stop the first hardpoint (1.26) */
 #define SYS_JOB_REPAIR   1
 #define SYS_JOB_BUILD    2
 #define SYS_JOB_UPGRADE  3
-#define SYS_JOB_HARDPOINT 4
 #define SYS_F_FIGHT      0x01
 #define SYS_F_STATION    0x02
 #define SYS_F_DOCKED     0x04
 #define ALLOY_STEEL      0
 #define ALLOY_TITANIUM   1
 #define ALLOY_DURASTEEL  2
-#define ALLOY_COUNT      3
+#define ALLOY_ELECTRUM   3      /* (1.29) */
+#define ALLOY_COUNT      4
 
 typedef struct {
     uint8_t  section, slot, part, alloy, health, plates;
@@ -561,8 +635,8 @@ typedef struct {
 
 typedef struct {
     uint8_t       flags;
-    uint16_t      plates[ALLOY_COUNT];   /* steel, titanium, durasteel in the hold */
-    uint8_t       job, job_section, job_slot, job_alloy;
+    uint16_t      plates[ALLOY_COUNT];   /* steel, titanium, durasteel, electrum in the hold */
+    uint8_t       job, job_section, job_slot, job_alloy;     /* (hardpoints: slot_jobs) */
     uint16_t      job_left;              /* s */
     uint8_t       hull;                  /* % */
     uint8_t       hull_alloy;            /* the frame's ALLOY_* */
@@ -572,10 +646,22 @@ typedef struct {
     uint16_t      kits;                  /* hardpoint kits in the hold */
     uint16_t      slot_plates;           /* frame-alloy plates a hardpoint takes */
     uint8_t       slot_mask;             /* bit n: section n can take another slot */
+    uint8_t       slot_jobs;             /* hardpoints ordered (1.26) ... */
+    uint8_t       slot_section;          /* ... the first one's section */
+    uint16_t      slot_left;             /* ... and s until it is done */
     uint8_t       count;
     systems_row_t rows[SYSTEMS_MAX];
     char          text[SYSTEMS_TEXT_MAX + 1];
 } msg_systems_t;
+
+/* HINT: what the mission needs next (1.28); no text: nothing to show. */
+#define HINT_TEXT_MAX    38
+
+typedef struct {
+    uint8_t  color, sx, sy, body;   /* body 0xFF: no place */
+    uint16_t ship;                  /* a CONTACTS id, 0: none */
+    char     text[HINT_TEXT_MAX + 1];
+} msg_hint_t;
 
 /* PART: one fitted part's stats, upgrades and munitions (SYSTEMS_OP 4-6). */
 #define PART_LINES_MAX   12
@@ -583,7 +669,8 @@ typedef struct {
 #define PART_MUNS_MAX    4
 #define PART_LABEL_MAX   12
 #define PART_VALUE_MAX   16
-#define STAT_LEVEL_MAX   3
+#define STAT_LEVEL_MAX   14            /* a ship's part: 7, a station's: 14 */
+#define COST_POINTS      0x80000000UL  /* part_up_t.cost: the rest is stealth points (1.26) */
 
 typedef struct {
     char label[PART_LABEL_MAX + 1];
@@ -662,6 +749,8 @@ typedef struct {
         msg_palette_t       palette;
         msg_notice_t        notice;
         msg_panel_t         panel;
+        msg_ui_t            ui;
+        msg_hint_t          hint;
         msg_systems_t       systems;
         msg_part_t          part;
     } u;
@@ -748,6 +837,9 @@ uint8_t proto_enc_course(uint8_t *out, uint8_t sx, uint8_t sy, uint8_t body);
 /* PANEL_OP: a key (PK_*) on PANEL `panel`; text for PK_TEXT (else NULL) */
 uint8_t proto_enc_panel_op(uint8_t *out, uint8_t panel, uint8_t tab, uint8_t row, uint8_t key,
                            const char *text);
+/* UI_ACK (protocol 1.31): a key on a MSG_UI screen; text for PK_TEXT (else NULL) */
+uint8_t proto_enc_ui_ack(uint8_t *out, uint8_t class_, uint8_t sub, uint8_t tab, uint8_t row,
+                         uint8_t key, const char *text);
 /* TARGET: lock contact `id` (0 clears); flags TARGET_INTERCEPT / TARGET_FOLLOW. */
 uint8_t proto_enc_target(uint8_t *out, uint16_t id, uint8_t flags);
 /* SYSTEMS_OP: op SYS_OP_*, section (SYS_HULL = hull row), slot, alloy (build;

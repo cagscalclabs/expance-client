@@ -7,8 +7,8 @@
 static uint8_t cur[8];
 static uint8_t prev[8];
 static uint8_t hold_frames[8][8];
-static uint8_t seen[8];      /* down at some mid-frame sample */
-static uint8_t released[8];  /* down at the last scan, up at some sample */
+static uint8_t was[8];       /* what the last look (scan or sample) saw */
+static uint8_t struck[8];    /* went down since the last scan */
 
 void input_sample(void)
 {
@@ -16,8 +16,8 @@ void input_sample(void)
     kb_Scan();
     for (g = 1; g < 8; g++) {
         uint8_t d = kb_Data[g];
-        seen[g] |= d;
-        released[g] |= (uint8_t)(cur[g] & ~d);
+        struck[g] |= (uint8_t)(d & ~was[g]);
+        was[g] = d;
     }
 }
 
@@ -25,17 +25,17 @@ void input_scan(void)
 {
     uint8_t g, b;
 
-    kb_Scan();
+    input_sample();
     for (g = 1; g < 8; g++) {
-        /* a tap that began and ended between two scans still counts as
-         * pressed for this one; a key released and pressed again in
-         * between counts as a new press */
+        /* a key that went down since the last scan is a new press for this
+         * one, even if it is up again or was held before; one merely held
+         * is not, however often it was sampled */
         uint8_t last = cur[g];
-        prev[g] = (uint8_t)(last & ~released[g]);
-        cur[g] = (uint8_t)(kb_Data[g] | (seen[g] & ~prev[g]));
-        seen[g] = released[g] = 0;
+        prev[g] = (uint8_t)(last & ~struck[g]);
+        cur[g] = (uint8_t)(was[g] | struck[g]);
+        struck[g] = 0;
         /* An idle group already has zero counters. Use last, since a
-         * mid-frame release may have cleared prev before this scan. */
+         * new press may have cleared prev. */
         if (!(last | cur[g]))
             continue;
         for (b = 0; b < 8; b++) {

@@ -1,4 +1,5 @@
 #include "assets.h"
+#include "game.h"
 #include "net.h"
 #include "proto.h"
 
@@ -8,9 +9,11 @@
 
 #define MAGIC_LEN 13
 
+/* Where each is in the AppVar, not a pointer to it: the OS moves its RAM
+ * variables, and lwIP can make it do so whenever it is serviced. */
 typedef struct {
-    const uint8_t *value;   /* format byte first; NULL = none */
-    uint16_t       len;
+    uint16_t at, len;       /* at the format byte; at 0 = none */
+    uint8_t  format;
 } asset_t;
 
 static asset_t table[ASSET_MAX_TAG + 1];
@@ -29,7 +32,7 @@ uint8_t assets_load(void)
         return 0;
     size = ti_GetSize(h);
     p = (const uint8_t *)ti_GetDataPtr(h);
-    ti_Close(h);   /* the data pointer stays valid: we never touch the VAT */
+    ti_Close(h);            /* (nothing below moves it) */
     if (!p || size < MAGIC_LEN || memcmp(p, ASSETS_MAGIC, MAGIC_LEN) != 0)
         return 0;
 
@@ -57,10 +60,11 @@ uint8_t assets_load(void)
             rejected++;
             continue;
         }
-        if (!table[tag].value)
+        if (!table[tag].at)
             count++;
-        table[tag].value = v;    /* a later entry for a tag wins */
+        table[tag].at = (uint16_t)(v - p);   /* a later entry for a tag wins */
         table[tag].len = len;
+        table[tag].format = v[0];
     }
     return count;
 }
@@ -75,8 +79,24 @@ uint8_t assets_rejected(void)
     return rejected;
 }
 
+/* Copy n bytes at `at` of the AppVar, wherever it is now. */
+static bool read_at(uint8_t *to, uint16_t at, uint16_t n)
+{
+    uint8_t h = ti_Open(ASSETS_APPVAR, "r");
+    bool ok = h && ti_Seek(at, SEEK_SET, h) != EOF && ti_Read(to, n, 1, h) == 1;
+    if (h)
+        ti_Close(h);
+    if (!ok)
+        net_fail("EXPASSET could not be read");
+    return ok;
+}
+
 bool assets_send(void)
 {
+    /* A chunk is sent from a copy, as sending it services lwIP. The VIEW
+     * buffer is free: the session has only begun. */
+    uint8_t *const chunk = world.view;
+    _Static_assert(VIEW_BUF >= PROTO_ASSET_CHUNK, "a chunk fits the VIEW buffer");
     uint8_t entries[2 * (ASSET_MAX_TAG + 1)];
     uint8_t buf[PROTO_ENC_MAX];
     uint8_t tag, n = 0;
@@ -84,10 +104,10 @@ bool assets_send(void)
     if (!count)
         return true;
     for (tag = 0; tag <= ASSET_MAX_TAG; tag++) {
-        if (!table[tag].value)
+        if (!table[tag].at)
             continue;
         entries[2 * n] = tag;
-        entries[2 * n + 1] = table[tag].value[0];
+        entries[2 * n + 1] = table[tag].format;
         n++;
     }
     if (!net_send_big(buf, proto_enc_manifest(buf, entries, n), NULL, 0))
@@ -97,7 +117,7 @@ bool assets_send(void)
     for (tag = 0; tag <= ASSET_MAX_TAG; tag++) {
         const asset_t *a = &table[tag];
         uint16_t at;
-        if (!a->value)
+        if (!a->at)
             continue;
         for (at = 0; at < a->len; at = (uint16_t)(at + PROTO_ASSET_CHUNK)) {
             uint16_t n = (uint16_t)(a->len - at);
@@ -105,7 +125,8 @@ bool assets_send(void)
             if (n > PROTO_ASSET_CHUNK)
                 n = PROTO_ASSET_CHUNK;
             hl = proto_enc_asset_header(buf, tag, a->len, at, n);
-            if (!hl || !net_send_big(buf, hl, a->value + at, n))
+            if (!hl || !read_at(chunk, (uint16_t)(a->at + at), n) ||
+                !net_send_big(buf, hl, chunk, n))
                 return false;
         }
     }

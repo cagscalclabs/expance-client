@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds the client the way the expance-dev workflow does: CEdev
 # (TOOLCHAIN_REF), the fixed convbin, lwIP (LWIP_REF) and ez80-gcc
-# (EZ80_GCC_REF) from .github/ci-versions.env, then a release build
-# (TEST_BUILD=0) with gcc and the host tests. Runs on Linux x86-64.
+# (EZ80_GCC_REF) from .github/ci-versions.env, then a plain build
+# with gcc and the host tests. Runs on Linux x86-64.
 #
 #   .github/scripts/build-dev.sh [work dir]
 #
@@ -54,7 +54,7 @@ ez80-gcc --version | head -n 1
 echo "== build"
 cd "$repo"
 make clean >/dev/null
-make COMPILER=gcc TEST_BUILD=0 COMMENT="ExpanCE dev build"
+make COMPILER=gcc COMMENT="ExpanCE dev build"
 test -f bin/EXPANCE.8xp
 if ls bin/*.8xv >/dev/null 2>&1; then
     echo "error: the program no longer fits one file (split into AppVars)" >&2

@@ -137,7 +137,13 @@ static uint8_t clamp100(uint8_t v)
 
 /* ---- decoders ------------------------------------------------------- */
 
-static proto_result_t dec_sector(reader_t *r, msg_sector_t *m)
+/* The decoders stay functions of their own: inlined into proto_decode()
+ * (each has one caller) they make one 13 KB function whose frame is past
+ * ix+-128, and the program 5 KB bigger. It must leave 16 KB of RAM free
+ * for the sprite pool. */
+#define DECODER static __attribute__((noinline)) proto_result_t
+
+DECODER dec_sector(reader_t *r, msg_sector_t *m)
 {
     uint8_t i;
     m->sx = rd_u8(r);
@@ -181,7 +187,7 @@ void proto_sector_body(const msg_sector_t *s, uint8_t i, body_t *b)
     b->name[n] = '\0';
 }
 
-static proto_result_t dec_status(reader_t *r, msg_status_t *m)
+DECODER dec_status(reader_t *r, msg_status_t *m)
 {
     uint8_t i;
     m->id = rd_u16(r);
@@ -226,7 +232,9 @@ static proto_result_t dec_status(reader_t *r, msg_status_t *m)
     }
     m->target_id = rd_u16(r);
     m->target_range = rd_u32(r);
-    m->target_hull = clamp100(rd_u8(r));
+    m->target_hull = rd_u8(r);
+    if (m->target_hull != READ_ERR)
+        m->target_hull = clamp100(m->target_hull);
     m->credits = rd_u32(r);
     m->flags2 = rd_u8(r);
     m->grav = rd_u8(r);
@@ -242,6 +250,7 @@ static proto_result_t dec_status(reader_t *r, msg_status_t *m)
         if (m->shield[i] != SHIELDS_NONE)
             m->shield[i] = clamp100(m->shield[i]);
     }
+    m->gas = rd_u8(r);
     if (r->bad)
         return PROTO_MALFORMED;
     if (m->weapon_sel != 0xFF && m->weapon_sel >= m->nweapons)
@@ -249,7 +258,7 @@ static proto_result_t dec_status(reader_t *r, msg_status_t *m)
     return PROTO_OK;
 }
 
-static proto_result_t dec_longscan(reader_t *r, msg_longscan_t *m)
+DECODER dec_longscan(reader_t *r, msg_longscan_t *m)
 {
     m->count = rd_u8(r);
     if (r->bad || m->count > MAX_SCAN || r->left < (uint16_t)m->count * 5u)
@@ -273,7 +282,7 @@ uint8_t proto_op_size(uint8_t op)
     }
 }
 
-static proto_result_t dec_view(reader_t *r, msg_view_t *m)
+DECODER dec_view(reader_t *r, msg_view_t *m)
 {
     uint8_t i;
     uint16_t slid = 0;
@@ -286,6 +295,20 @@ static proto_result_t dec_view(reader_t *r, msg_view_t *m)
     m->in_age = rd_u16(r);
     m->nslides = rd_u8(r);
     m->count = rd_u8(r);
+    if (m->flags & VIEWF_GLOW) {
+        glow_t *g = &m->glow;
+        g->x = (int16_t)rd_u16(r);
+        g->y = (int16_t)rd_u16(r);
+        g->r0 = rd_u16(r);
+        g->r = rd_u16(r);
+        for (i = 0; i < 3; i++)
+            g->core[i] = rd_u8(r);
+        for (i = 0; i < 3; i++)
+            g->ambient[i] = rd_u8(r);
+        if (r->bad || g->r > GLOW_R_MAX || g->r0 > g->r || g->x > 2 * GLOW_R_MAX ||
+            g->x < -2 * GLOW_R_MAX || g->y > 2 * GLOW_R_MAX || g->y < -2 * GLOW_R_MAX)
+            return PROTO_MALFORMED;
+    }
     m->slides = r->p;
     if (r->bad || m->count > MAX_PRIMS || m->nslides > MAX_SLIDES ||
         r->left < 2u * m->nslides)
@@ -311,7 +334,7 @@ static proto_result_t dec_view(reader_t *r, msg_view_t *m)
     return PROTO_OK;
 }
 
-static proto_result_t dec_contacts(reader_t *r, msg_contacts_t *m)
+DECODER dec_contacts(reader_t *r, msg_contacts_t *m)
 {
     m->count = rd_u8(r);
     if (r->bad || m->count > MAX_CONTACTS ||
@@ -321,7 +344,7 @@ static proto_result_t dec_contacts(reader_t *r, msg_contacts_t *m)
     return PROTO_OK;
 }
 
-static proto_result_t dec_power(reader_t *r, msg_power_t *m)
+DECODER dec_power(reader_t *r, msg_power_t *m)
 {
     uint8_t i;
     m->gen = rd_u16(r);
@@ -341,11 +364,13 @@ static proto_result_t dec_power(reader_t *r, msg_power_t *m)
         if (s->level > LEVEL_MAX)
             s->level = LEVEL_MAX;
     }
+    m->gas = rd_u16(r);
+    m->gas_min = rd_u16(r);
     return r->bad ? PROTO_MALFORMED : PROTO_OK;
 }
 
 /* Walk a catalog list once to check it is well formed. */
-static proto_result_t dec_list(reader_t *r, uint8_t type, msg_list_t *m)
+DECODER dec_list(reader_t *r, uint8_t type, msg_list_t *m)
 {
     uint8_t i;
     m->credits = 0;
@@ -411,7 +436,48 @@ static void dec_design_result(reader_t *r, msg_design_result_t *m)
     rd_str(r, m->text, PROTO_TEXT_MAX);
 }
 
-static proto_result_t dec_panel(reader_t *r, msg_panel_t *m)
+DECODER dec_ui(reader_t *r, msg_ui_t *m)
+{
+    uint8_t i, n;
+    m->class_ = rd_u8(r);
+    m->sub = rd_u8(r);
+    m->tab = rd_u8(r);
+    n = rd_u8(r);
+    if (r->bad || n > PANEL_TABS_MAX)
+        return PROTO_MALFORMED;
+    m->ntabs = n;
+    for (i = 0; i < n; i++)
+        rd_str(r, m->tabs[i], PANEL_TAB_LEN);
+    m->sel = rd_u8(r);
+    m->flags = rd_u8(r);
+    m->keymask = rd_u8(r);
+    rd_str(r, m->title, sizeof m->title - 1);
+    rd_str(r, m->corner, sizeof m->corner - 1);
+    rd_str(r, m->info, sizeof m->info - 1);
+    n = rd_u8(r);
+    if (r->bad || n > PANEL_COLS_MAX)
+        return PROTO_MALFORMED;
+    m->ncols = n;
+    for (i = 0; i < n; i++)
+        m->cols[i] = rd_u8(r);
+    rd_str(r, m->heads, sizeof m->heads - 1);
+    m->total = rd_u8(r);
+    m->first = rd_u8(r);
+    n = rd_u8(r);
+    if (r->bad || n > PANEL_ROWS_MAX)
+        return PROTO_MALFORMED;
+    m->nrows = n;
+    for (i = 0; i < n; i++) {
+        m->rows[i].flags = rd_u8(r);
+        rd_str(r, m->rows[i].cells, PANEL_CELL_MAX);
+    }
+    rd_str(r, m->detail, sizeof m->detail - 1);
+    rd_str(r, m->note, sizeof m->note - 1);
+    rd_str(r, m->keys, sizeof m->keys - 1);
+    return r->bad ? PROTO_MALFORMED : PROTO_OK;
+}
+
+DECODER dec_panel(reader_t *r, msg_panel_t *m)
 {
     uint8_t i, n;
     m->panel = rd_u8(r);
@@ -450,7 +516,7 @@ static proto_result_t dec_panel(reader_t *r, msg_panel_t *m)
     return r->bad ? PROTO_MALFORMED : PROTO_OK;
 }
 
-static proto_result_t dec_systems(reader_t *r, msg_systems_t *m)
+DECODER dec_systems(reader_t *r, msg_systems_t *m)
 {
     uint8_t i, n;
     m->flags = rd_u8(r);
@@ -469,8 +535,12 @@ static proto_result_t dec_systems(reader_t *r, msg_systems_t *m)
     m->kits = rd_u16(r);
     m->slot_plates = rd_u16(r);
     m->slot_mask = (uint8_t)(rd_u8(r) & ((1u << NSECT) - 1u));
+    m->slot_jobs = rd_u8(r);
+    m->slot_section = rd_u8(r);
+    m->slot_left = rd_u16(r);
     n = rd_u8(r);
-    if (r->bad || n > SYSTEMS_MAX || m->hull > 100 || m->hull_alloy >= ALLOY_COUNT)
+    if (r->bad || n > SYSTEMS_MAX || m->hull > 100 || m->hull_alloy >= ALLOY_COUNT ||
+        m->slot_section >= NSECT)
         return PROTO_MALFORMED;
     m->count = 0;
     for (i = 0; i < n; i++) {
@@ -491,7 +561,7 @@ static proto_result_t dec_systems(reader_t *r, msg_systems_t *m)
     return r->bad ? PROTO_MALFORMED : PROTO_OK;
 }
 
-static proto_result_t dec_part(reader_t *r, msg_part_t *m)
+DECODER dec_part(reader_t *r, msg_part_t *m)
 {
     uint8_t i, n;
     m->section = rd_u8(r);
@@ -675,6 +745,16 @@ proto_result_t proto_decode(uint8_t type, const uint8_t *payload,
     }
     case MSG_PANEL:
         return dec_panel(&r, &out->u.panel);
+    case MSG_UI:
+        return dec_ui(&r, &out->u.ui);
+    case MSG_HINT:
+        out->u.hint.color = rd_u8(&r);
+        out->u.hint.sx = rd_u8(&r);
+        out->u.hint.sy = rd_u8(&r);
+        out->u.hint.body = rd_u8(&r);
+        out->u.hint.ship = rd_u16(&r);
+        rd_str(&r, out->u.hint.text, HINT_TEXT_MAX);
+        break;
     case MSG_SYSTEMS:
         return dec_systems(&r, &out->u.systems);
     case MSG_PART:
@@ -1023,6 +1103,29 @@ uint8_t proto_enc_panel_op(uint8_t *out, uint8_t panel, uint8_t tab, uint8_t row
     return (uint8_t)(PROTO_HDR_LEN + 6u + n);
 }
 _Static_assert(PROTO_HDR_LEN + 6u + PANEL_TEXT_MAX <= PROTO_ENC_MAX, "PANEL_OP fits PROTO_ENC_MAX");
+
+uint8_t proto_enc_ui_ack(uint8_t *out, uint8_t class_, uint8_t sub, uint8_t tab, uint8_t row,
+                         uint8_t key, const char *text)
+{
+    size_t n = text ? strlen(text) : 0, i;
+    uint8_t *p;
+    if (n > UI_TEXT_MAX)
+        return 0;
+    for (i = 0; i < n; i++)
+        if (!proto_char_ok(text[i]))
+            return 0;
+    p = frame_begin(out, MSG_UI_ACK, (uint16_t)(6u + n));
+    p[0] = class_;
+    p[1] = sub;
+    p[2] = tab;
+    p[3] = row;
+    p[4] = key;
+    p[5] = (uint8_t)n;
+    if (n)
+        memcpy(p + 6, text, n);
+    return (uint8_t)(PROTO_HDR_LEN + 7u + n);
+}
+_Static_assert(PROTO_HDR_LEN + 7u + UI_TEXT_MAX <= PROTO_ENC_MAX, "UI_ACK fits PROTO_ENC_MAX");
 
 uint8_t proto_enc_target(uint8_t *out, uint16_t id, uint8_t flags)
 {

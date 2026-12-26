@@ -35,6 +35,7 @@ bool net_stack_running(void);
 bool net_open(const char *host, uint16_t port);
 /* Service lwIP, pull received bytes into the ring, flush queued TX. */
 uint16_t net_pump(void);   /* bytes taken into the RX ring */
+bool net_pump_due(uint32_t ms); /* on the network, and that long since the last one */
 /* True if the last net_pump stopped because the RX ring was full (lwIP
  * may still hold data: worth pumping again once frames are consumed). */
 bool net_rx_backlog(void);

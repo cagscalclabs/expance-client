@@ -88,7 +88,7 @@ jobs:
           {
             echo "ExpanCE client development build, built from commit [\`$short\`]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA): $subject"
             echo
-            echo "**Experimental**, for testing. A release build: no server address is built in, so type in the server's host and port."
+            echo "**Experimental**, for testing. It starts out with the public server; any other can be typed in."
             echo
             echo "- Commit: \`$GITHUB_SHA\`"
             cat "$RUNNER_TEMP/build/build-info.md"

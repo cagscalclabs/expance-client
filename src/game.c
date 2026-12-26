@@ -38,6 +38,34 @@ static void log_push(uint8_t channel, const char *text, uint8_t n, uint8_t name_
     line->msg = world.log_msg;
     line->name_len = name_len < n ? name_len : n;
     world.log_ms = now_ms();
+    if (channel == LOG_DMG_IN || channel == LOG_DMG_OUT)
+        return;                      /* a fight would push all else out */
+    world.hist_head = world.hist_head ? world.hist_head - 1 : HIST_LINES - 1;
+    world.hist[world.hist_head] = *line;
+    if (world.hist_n < HIST_LINES)
+        world.hist_n++;
+    if (world.hist_at)               /* reading back: what is shown stays put */
+        game_hist_scroll(1);
+}
+
+void game_hist_scroll(int8_t by)
+{
+    int most = world.hist_n > HIST_SHOWN ? world.hist_n - HIST_SHOWN : 0;
+    int at = world.hist_at + by;
+    world.hist_at = (uint8_t)(at < 0 ? 0 : at > most ? most : at);
+}
+
+/* How many chars of text go on one line: LOG_LINE_LEN, cut at a space. */
+static uint8_t line_cut(const char *text)
+{
+    size_t len = strlen(text);
+    uint8_t cut = LOG_LINE_LEN;
+
+    if (len <= LOG_LINE_LEN)
+        return (uint8_t)len;
+    while (cut > LOG_LINE_LEN / 2 && text[cut] != ' ')
+        cut--;
+    return text[cut] == ' ' ? cut : LOG_LINE_LEN;
 }
 
 /* Word-wraps text into LOG_LINE_LEN columns (at most LOG_LINES lines); the
@@ -49,14 +77,7 @@ static void log_text(uint8_t channel, const char *text, uint8_t name_len)
 
     world.log_msg++;
     while (len && lines < LOG_LINES) {
-        uint8_t n = len > LOG_LINE_LEN ? LOG_LINE_LEN : (uint8_t)len;
-        if (len > LOG_LINE_LEN) {
-            uint8_t cut = n;
-            while (cut > LOG_LINE_LEN / 2 && text[cut] != ' ')
-                cut--;
-            if (text[cut] == ' ')
-                n = cut;
-        }
+        uint8_t n = line_cut(text);
         log_push(channel, text, n, lines ? 0 : name_len);
         text += n;
         len -= n;
@@ -196,6 +217,17 @@ void game_set_course(uint8_t sx, uint8_t sy, uint8_t body)
     world.course_sx = sx;
     world.course_sy = sy;
     world.course_body = body;
+}
+
+bool game_fitted(uint8_t part)
+{
+    uint8_t s, i;
+    if (world.has_saved)
+        for (s = 0; s < NSECT; s++)
+            for (i = 0; i < world.saved.n[s] && i < MAX_SLOTS; i++)
+                if (world.saved.slot[s][i] == part)
+                    return true;
+    return false;
 }
 
 static char *sector_text(char *p, uint8_t sx, uint8_t sy)
@@ -529,6 +561,7 @@ static void apply_view(const msg_view_t *v, uint32_t now)
     world.view_len = v->len;
     world.view_count = v->count;
     world.view_flags = v->flags;
+    world.view_glow = v->glow;
     world.view_turn = v->turn;
     world.view_nslides = v->nslides;
     memcpy(world.view_slides, v->slides, 2u * v->nslides);
@@ -630,10 +663,51 @@ void game_apply(const proto_msg_t *m, uint32_t now)
         world.part = m->u.part;
         world.have_part = true;
         break;
-    case MSG_PANEL:
-        world.panel = m->u.panel;
+    case MSG_UI:
+        world.ui = m->u.ui;
         world.have_panel = true;
         world.panel_new = true;
+        break;
+    case MSG_PANEL:
+        /* legacy: map msg_panel_t into msg_ui_t for old server compat */
+        world.ui.class_ = 0;
+        world.ui.sub = 0;
+        world.ui.tab = m->u.panel.tab;
+        world.ui.ntabs = m->u.panel.ntabs;
+        {
+            uint8_t i;
+            for (i = 0; i < m->u.panel.ntabs; i++)
+                memcpy(world.ui.tabs[i], m->u.panel.tabs[i], PANEL_TAB_LEN + 1);
+        }
+        world.ui.sel = m->u.panel.sel;
+        world.ui.flags = m->u.panel.flags & (UI_F_SEL | UI_F_REFIT);
+        world.ui.keymask = 0xFF;
+        memcpy(world.ui.title,  m->u.panel.title,  sizeof world.ui.title);
+        memcpy(world.ui.corner, m->u.panel.corner, sizeof world.ui.corner);
+        memcpy(world.ui.info,   m->u.panel.info,   sizeof world.ui.info);
+        world.ui.ncols = m->u.panel.ncols;
+        {
+            uint8_t i;
+            for (i = 0; i < m->u.panel.ncols; i++)
+                world.ui.cols[i] = m->u.panel.cols[i];
+        }
+        memcpy(world.ui.heads,  m->u.panel.heads,  sizeof world.ui.heads);
+        world.ui.total = m->u.panel.total;
+        world.ui.first = m->u.panel.first;
+        world.ui.nrows = m->u.panel.nrows;
+        {
+            uint8_t i;
+            for (i = 0; i < m->u.panel.nrows; i++)
+                world.ui.rows[i] = m->u.panel.rows[i];
+        }
+        memcpy(world.ui.detail, m->u.panel.detail, sizeof world.ui.detail);
+        memcpy(world.ui.note,   m->u.panel.note,   sizeof world.ui.note);
+        memcpy(world.ui.keys,   m->u.panel.keys,   sizeof world.ui.keys);
+        world.have_panel = true;
+        world.panel_new = true;
+        break;
+    case MSG_HINT:
+        world.hint = m->u.hint;
         break;
     case MSG_VIEW:
         apply_view(&m->u.view, now);
@@ -646,11 +720,16 @@ void game_apply(const proto_msg_t *m, uint32_t now)
         break;
     case MSG_MESSAGE:
         if (m->u.message.channel == CHAN_ALERT) {
-            size_t n = strlen(m->u.message.text);
-            if (n > LOG_LINE_LEN)
-                n = LOG_LINE_LEN;
-            memcpy(world.alert_text, m->u.message.text, n);
-            world.alert_text[n] = '\0';
+            const char *t = m->u.message.text;
+            uint8_t i, n;
+            for (i = 0; i < 2; i++) {
+                n = line_cut(t);
+                memcpy(world.alert_text[i], t, n);
+                world.alert_text[i][n] = '\0';
+                t += n;
+                if (*t == ' ')
+                    t++;
+            }
             world.alert_ms = now ? now : 1;
         }
         game_log(m->u.message.channel, m->u.message.text);

@@ -22,31 +22,31 @@ ship design and damage rules are in its `SHIPS.md`.
 
 ```sh
 export PATH=$HOME/CEdev/bin:$PATH
-make                                    # test build: "New server" starts as 10.0.2.2:7470
-make EXPANCE_TEST_HOST=192.168.1.20     # test build against another test server
-make TEST_BUILD=0                       # release build: no server address built in
-make COMPILER=gcc                       # any of the above with gcc-ez80 instead of clang
+make                                                # "New server" starts as the public server
+make EXPANCE_HOST=192.168.1.20 EXPANCE_PORT=7470    # ... as another one
+make TEST_BUILD=1                                   # ... as 10.0.2.2:7470, the emulator's host
+make COMPILER=clang                                 # any of the above with ez80-clang instead of gcc
 ```
 
-`COMPILER=gcc` builds with [gcc-ez80](https://github.com/cagscalclabs/gcc-ez80)
+The default compiler is [gcc-ez80](https://github.com/cagscalclabs/gcc-ez80)
 (install it into CEdev and apply its makefile patch, as its README says;
 without the patch CEdev ignores `COMPILER` and uses clang). It makes this
-program about 16 % smaller than ez80-clang at `-Oz` (41.5 KB to send instead
-of 49.8 KB) and about 6 % faster per frame in the emulator, so releases are
+program about 14 % smaller than ez80-clang at `-Oz` (52 KB to send instead
+of 61 KB) and about 6 % faster per frame in the emulator, so releases are
 built with it. Both compilers must keep building the client.
 
 The latest development build is published as the `expance-dev` prerelease
-on GitHub, built with ez80-gcc by `.github/workflows/expance-dev.yml` (a
-release build: players type in the server). It is rebuilt only when a push
+on GitHub, built with ez80-gcc by `.github/workflows/expance-dev.yml` (the
+same as a plain `make`). It is rebuilt only when a push
 to `main` touches something that goes into the program (`src/`, the
 makefile, the icon or the build setup), and the tag moves only if the new
 8xp differs from the published one; its notes name the commit it was built
 from. `.github/scripts/build-dev.sh` does the same build on any Linux
 x86-64 machine, with the versions pinned in `.github/ci-versions.env`.
 
-The default address is a test setting only. A release build (`TEST_BUILD=0`)
-starts with an empty server list and an empty form, so players type in the
-server's host and port.
+A new server starts out as the public one, `expance.apps.cagscalclabs.net`
+port `20002`. Players can type any other over it, and the last five they
+connected to stay in the list.
 
 ## Install on a calculator or emulator
 
@@ -62,8 +62,8 @@ server's host and port.
 when lwIP-CE is not installed. Play also needs
 a USB Ethernet adapter, or the emulated one in CEbox (`usb_attach`
 `device:"ethernet"`). In CEbox the calculator gets 10.0.2.15 by DHCP, and
-10.0.2.2 is the host side of the emulator's network, which test builds
-prefill.
+10.0.2.2 is the host side of the emulator's network, which `TEST_BUILD=1`
+prefills.
 
 ## Screens and controls
 
@@ -71,18 +71,20 @@ prefill.
 |--------|------|
 | Title | Up/Down + Enter, or **1** connect, **2** quit; Clear quits |
 | Servers | Up to five servers you connected to, most recent first, then **+ New server**. Up/Down choose, Enter opens the connect form with that server, **Del** forgets the highlighted server, Clear goes back |
-| Connect | Up/Down switch field (host / port / callsign); Alpha switches letters and digits (the port takes digits only); Del erases; Clear empties the field, or goes back when it is already empty; Enter connects |
+| Connect | Up/Down switch field (host / port / callsign); Alpha switches letters and digits (the port takes digits only); Del erases; Clear empties the field, or goes back when it is already empty; Enter connects. A new callsign, on a server with sign-in, asks for the code again and renames your pilot |
 | Hailing (connecting) | Clear cancels |
-| Shipyard | **Up/Down** pick a row (template, hull frame, then one row per slot); **Left/Right** change it (slots only offer parts allowed in that section); **Del** empties a slot; **Alpha** (in a docked refit) adds a slot: pick the section, **Enter** orders it (a hardpoint kit from the hold plus plates of the frame's alloy, 60 s; the new slot then appears); **Enter** commissions and launches; **Clear** signs off. The header shows your credits and what launching would cost (added parts at full price) or refund (removed parts at 50%); stats and the server's verdict update as you edit |
-| Flight | **Arrows** pitch (Up = nose up) and yaw, **4/6** roll, **+/−** set speed (sublight ladder up to the engine's rating; in warp, the factor in 0.1 steps), **×** engage/drop warp, **Window** systems (the workshop; refit while docked), **Del** all stop (also drops warp), **2nd** fire the selected weapon group (only the mounts with a target in their arc; after a screen change, only once it has been released), **Mode** next weapon group, **X,T,θ,n** engage: lock the next contact and follow it in the combat mode (again to disengage; the lock stays), **1/2/3** combat mode, kept until changed (the HUD shows it while engaged): **1** ATK Z80 turns the selected weapon to bear, **2** ATK eZ80 leaves the steering to you and selects the strongest weapon with the target in its arc (none if nothing bears; **2nd** fires every weapon that bears), **3** DEFENSE turns the strongest shield facet toward the enemy. Engaged, steering overrides the turn while held and **+/−**/**Del** take the throttle, without letting go, **Alpha** fire at will (5 PU: every weapon with the locked hostile in its firing arc empties its magazine or volley at it), **Sto→** film the battle just over (the server offers it for 30 s after a fight ends; the film appears on the server's World Map page), **Zoom** first/third person, **Graph** map, **Trace** power, **Y=** dock at a station or orbit a planet when in range (again to leave orbit; while docked it opens the station's supplies), **Clear** sign off (sends BYE) |
-| Map: sector chart (**Graph**) | **Up/Down** pick a body, **+/−** zoom (60 km to 40000 light-seconds), **Left/Right** switch to Tactical, **Enter** plots an autopilot course to the body, **2nd** long-range scan, **Del** cancels the course, **Mode** galaxy grid, **Trace** power, **Graph** or **Clear** back to flight |
-| Map: Tactical (**Left/Right** on the chart) | Ships in sensor range, labelled **Enemy** (red), **Neutral** (white) and **Ally** (green) with range and hull. **Up/Down** pick a ship, **Alpha** lock it as your target, **Enter** set an intercept (the autopilot chases it and holds 2.5 km off), **X,T,θ,n** lock and engage it (follow it in the combat mode, inside the selected weapon's full-damage range; **X,T,θ,n** in flight disengages), **2nd** long-range scan, **+/−** zoom, **Del** cancels the course, **Left/Right** back to the celestial chart, **Graph** back to flight. A Vex turning hostile flashes "HOSTILE CONTACT" in flight |
-| Map: galaxy grid | **Arrows** move the cursor (Up = +y), **Enter** plots a course to that sector's centre (the autopilot warps on long legs), **2nd** scan, **Mode** back to the chart |
-| Power (**Trace**) | **Up/Down** pick a system, **Left/Right** its level 0–10 (life support is fixed), **Enter** all to full (10), **Del** full stop, **Graph** map, **Trace** or **Clear** back to flight. When demand exceeds the generator and the capacitor together the ship suffers a **power failure**: everything but life support goes down (no shields, weapons, steering or thrust; it drops out of warp and coasts) until the capacitor is back at 25 %. The HUD shows POWER FAILURE. A damaged or overheated generator makes less |
+| Shipyard | **Up/Down** pick a row (template, hull frame, then the slots of one section); **+/−** go to the next section; **Left/Right** change the row (slots only offer parts allowed in that section); **Del** empties a slot; **Alpha** (in a docked refit) adds a slot: pick the section, **Enter** orders it (a hardpoint kit from the hold plus plates of the frame's alloy, 60 s, with the time left shown here; the new slot then appears), and **Alpha**, **Del** stops that work; **Enter** commissions and launches; **Clear** signs off. The header shows your credits and what launching would cost (added parts at full price) or refund (removed parts at 50%); stats and the server's verdict update as you edit |
+| Flight | **Arrows** pitch (Up = nose up) and yaw, **4/6** roll, **+/−** set speed (sublight ladder up to the engine's rating; in warp, the factor in 0.1 steps), **×** engage/drop warp (it starts at factor 1; hold **+** to go faster), **Window** systems (the workshop; refit while docked), **Del** all stop (also drops warp), **2nd** fire the selected weapon group (only the mounts with a target in their arc; after a screen change, only once it has been released), **Mode** next weapon group, **X,T,θ,n** engage: lock the next contact and follow it in the combat mode (again to disengage; the lock stays), **1/2/3** combat mode, kept until changed (the HUD shows it while engaged): **1** ATK Z80 turns the selected weapon to bear, **2** ATK eZ80 leaves the steering to you and selects the strongest weapon with the target in its arc (none if nothing bears; **2nd** fires every weapon that bears), **3** DEFENSE turns the strongest shield facet toward the enemy. Engaged, steering overrides the turn while held and **+/−**/**Del** take the throttle, without letting go, **Alpha** fire at will (5 PU: every weapon with the locked hostile in its firing arc empties its magazine or volley at it), **Sto→** film the battle just over (the server offers it for 30 s after a fight ends; the film appears on the server's World Map page), **Math** scan the locked ship (a roll against its sensors; once it has worked, **Math** opens its shields and modules, and closes them), **Zoom** first/third person, **Graph** map, **Trace** power, **Y=** dock at a station or orbit a planet when in range (again to leave orbit; while docked it opens the station's supplies), **Clear** sign off (sends BYE) |
+| Map: sector chart (**Graph**) | **Up/Down** pick a body, **+/−** zoom (60 km to 40000 light-seconds), **Left/Right** turn the pages Sector, Tactical, Missions, **Enter** plots an autopilot course to the body, **Alpha** jumps to it with a QI Drive fitted, **2nd** long-range scan, **Del** cancels the course, **Mode** galaxy grid, **Trace** power, **Graph** or **Clear** back to flight. In flight a line above your gas says what the mission needs next, and a cyan mark in the view (an arrow when it is out of sight) shows where; the patrol's mark is yellow |
+| Map: Tactical (**Left/Right** on the chart) | Ships in sensor range, labelled **Enemy** (red), **Neutral** (white) and **Ally** (green) with range and hull. **Up/Down** pick a ship, **Math** scans the locked ship, **Alpha** turns your cloaking device on or off (if one is fitted), **Enter** lock it and set an intercept (the autopilot chases it and holds 2.5 km off), **X,T,θ,n** lock and engage it (follow it in the combat mode, inside the selected weapon's full-damage range; **X,T,θ,n** in flight disengages), **2nd** long-range scan, **+/−** zoom, **Del** cancels the course, **Left/Right** turn the pages, **Graph** back to flight. A Vex turning hostile flashes "HOSTILE CONTACT" in flight |
+| Map: Missions (**Left/Right** on the chart) | Your patrol, your planet mission, and what the planet you orbit offers (or which planets have work). **Up/Down** pick a line, **Enter** takes an offer, or sets the course a mission needs next, **Del** twice gives a planet mission up, **Left/Right** turn the pages, **Graph** or **Clear** back to flight |
+| Map: galaxy grid | Shows the sectors you have been in; the rest are "Not charted". **Arrows** move the cursor (Up = +y), **Enter** plots a course to that sector's centre (the autopilot warps on long legs), **Alpha** jumps there with a QI Drive, **2nd** scan, **Mode** back to the chart |
+| Power (**Trace**) | Shows the reactor gas aboard and how long it lasts (ships with a fusion reactor). **Up/Down** pick a system, **Left/Right** its level 0–10 (life support is fixed), **Enter** all to full (10), **Del** full stop, **Graph** map, **Trace** or **Clear** back to flight. When demand exceeds the generator and the capacitor together the ship suffers a **power failure**: everything but life support goes down (no shields, weapons, steering or thrust; it drops out of warp and coasts) until the capacitor is back at 25 %. The HUD shows POWER FAILURE. A damaged or overheated generator makes less |
 | Supplies (**Y=** while docked) | The station's goods and your cargo hold ("Hold 1.2 t of 10.0 t"), under headings: Ship materials, Ship modules, Ammunition, Upgrades (hardpoint kits), Services (practice drone). **Up/Down** pick an item (the list scrolls), **Right** buy 1, **Left** sell 1, **Enter** buy as many as fit and you can afford, **Del** sell all of it, **Window** refit the ship (the shipyard; **Enter** rebuilds it where it is docked, **Clear** back), **Y=** or **Clear** back. Stations pay back half the price. Modules (light shield, radiator, sensor, capacitor, RCS, armor plate, and the launchers: rocket pod, torpedo tube, dart rack) are fitted into a free slot as soon as you buy them; a launcher loads its rounds from the hold. **Practice drone** (free): **Right** books one, **Left** cancels; it launches ahead of you, locked as your target, once you are 3 km clear of the station, and when the practice ends your ship is restored exactly as it launched |
-| Systems (**Window** in flight) | Every part's alloy and health and the workshop job (with how many more are queued). **Up/Down** pick a row (the hull, then each part), **Left/Right** the alloy to rebuild it in, **Enter** repair, **2nd** rebuild, **Del** stop the current job, **Stat** the part's stats, **Alpha** the cargo hold, **Window** refit (docked) or back, **Clear** back. Orders queue on the server and run in the background: leave the screen and fly on, and the console says when each one is done. Docked, they also go on while you are signed off |
+| Console (**Log** in flight) | The last 64 lines of chat, alerts and server messages (not the hits), over the flight view, which goes on. **Up/Down** scroll a line, **Left/Right** a page, **Log** or **Clear** closes it |
+| Systems (**Window** in flight) | Every part's alloy and health and the workshop job (with how many more are queued; a slot being added shows in the shipyard instead). **Up/Down** pick a row (the hull, then each part), **+/−** the alloy to rebuild it in, **Enter** repair, **2nd** rebuild, **Del** stop the current job, **Stat** the part's stats, **Alpha** the cargo hold, **Window** refit (docked) or back, **Clear** back. Orders queue on the server and run in the background: leave the screen and fly on, and the console says when each one is done. Docked, they also go on while you are signed off |
 | Cargo hold (**Alpha** on Systems) | What is in the hold, docked or in space: each item's unit mass, total mass and count, and "Hold 1.2 t of 10.0 t". Rounds already in a launcher are not counted. **Up/Down** scroll, **Y=** the station's Supplies (docked), **Alpha** or **Clear** back to Systems |
-| Part (**Stat** on Systems) | The part's health, hit points, alloy, how much of each kind of damage reaches it, and its numbers (damage, range, magazine, shield pool...). **Up/Down** pick an upgrade or, for a launcher, a round it can fire; **Enter** orders the upgrade (docked; credits and station time, up to level 3) or loads that round. **Stat** or **Clear** back |
+| Part (**Stat** on Systems) | The part's health, hit points, alloy, how much of each kind of damage reaches it, and its numbers (damage, range, magazine, shield pool...). **Up/Down** pick an upgrade or, for a launcher, a round it can fire; **Enter** orders the upgrade (docked; credits, or stealth points for a cloaking device, and station time, up to level 3, or more with Advanced training) or loads that round. **Stat** or **Clear** back |
 | Notice (disconnect or reject) | Enter returns to the connect screen; Clear returns to the title |
 | Server notice (popup) | A message box from the server (for example about custom assets) over the shipyard or flight view; Enter or Clear closes it. The session keeps running underneath |
 
@@ -106,14 +108,19 @@ The flight HUD spells things out rather than using two-letter codes:
 | Row 4 | **Ammo** ready in the magazines of the selected launcher type (or the first launcher), "+N" of its rounds in the cargo hold (launchers reload from the hold), and the most urgent status: NO POWER, Fire at will, Low power, Overheat, Docked, Orbit, Autopilot, else Cockpit / Chase cam |
 | Right | Radar, forward up |
 
+The bottom of the view shows your credits and sector on the right and, on the
+left, the gas in the reactor's tank ("Gas 87%"): orange from 25%, red from 10%,
+green while collecting. A ship without a fusion reactor has none. Spare gas in
+the cargo hold is not counted; the Power screen has it all.
+
 Hits are logged as "Laser hit, fore", "Rocket hit, port" or "Shield hit,
 top", folded with a count while they keep coming, in red; hits you land
 ("You hit: laser, port") are light blue, and alerts orange. An alert (a
 contact turning hostile, a round homing on you) also flashes across the top
 of the view. The crosshair turns red while the selected weapon has a firing
 solution: the lasers can swivel onto your locked target, or a launcher
-would lock a round on. When a fight goes quiet for 10 s the server sends a
-summary: time, shots, hits and accuracy, damage dealt and taken, kills.
+would lock a round on. When a fight goes quiet for 10 s, with no hostile left
+in sensor range, the server sends a summary: time, shots, hits and accuracy, damage dealt and taken, kills.
 
 The server sends 16 views a second. Between them the client pans the last
 view while you steer (turn prediction, from the turn rate the server

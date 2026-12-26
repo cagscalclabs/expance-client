@@ -8,19 +8,29 @@
 
 shipyard_t shipyard;
 
-static void build_rows(void)
+static uint8_t nrows(void)
 {
-    uint8_t s, i, n = SY_ROW_SLOTS;
-    for (s = 0; s < NSECT; s++) {
-        for (i = 0; i < shipyard.design.n[s] && n < SY_MAX_ROWS; i++) {
-            shipyard.row_sec[n] = s;
-            shipyard.row_slot[n] = i;
-            n++;
-        }
-    }
-    shipyard.nrows = n;
-    if (shipyard.row >= n)
-        shipyard.row = (uint8_t)(n - 1);
+    return (uint8_t)(SY_ROW_SLOTS + shipyard.design.n[shipyard.sec]);
+}
+
+static void keep_row(void)
+{
+    if (shipyard.row >= nrows())
+        shipyard.row = (uint8_t)(nrows() - 1);
+}
+
+/* The section after (dir 1) or before (-1) the one listed, as they lie on
+ * the schematic from the top; the cursor goes to its first slot. */
+static void turn_section(int8_t dir)
+{
+    static const uint8_t order[NSECT] = {SEC_FORE, SEC_PORT, SEC_DORSAL, SEC_STBD,
+                                         SEC_VENTRAL, SEC_AFT};
+    uint8_t i = 0;
+    while (i < NSECT - 1 && order[i] != shipyard.sec)
+        i++;
+    shipyard.sec = order[(i + NSECT + dir) % NSECT];
+    shipyard.row = SY_ROW_SLOTS;
+    keep_row();
 }
 
 static void mark_dirty(uint32_t now)
@@ -32,7 +42,7 @@ static void mark_dirty(uint32_t now)
 static void load_design(const design_t *d)
 {
     shipyard.design = *d;
-    build_rows();
+    keep_row();
 }
 
 void shipyard_enter(void)
@@ -46,15 +56,9 @@ void shipyard_enter(void)
         shipyard.tpl = 0;
     } else {
         shipyard.design.frame = world.nframes ? world.frames[0].id : 0;
-        build_rows();
         shipyard.tpl = 0xFF;
     }
     shipyard.dirty = true; /* check right away */
-}
-
-uint8_t shipyard_cur_section(void)
-{
-    return shipyard.row >= SY_ROW_SLOTS ? shipyard.row_sec[shipyard.row] : 0xFF;
 }
 
 /* Switch hull frame, keeping parts that still fit (same section, same
@@ -118,14 +122,12 @@ static void sync_hardpoints(uint32_t now)
         shipyard.design.n[s] = n;
         grew = true;
     }
-    if (grew) {
-        build_rows();
+    if (grew)
         mark_dirty(now);
-    }
 }
 
-/* The section picker: up/down a section, ENTER orders the slot, CLEAR or
- * ALPHA closes it. */
+/* The section picker: up/down a section, ENTER orders the slot, DEL stops
+ * the one being fitted, CLEAR or ALPHA closes it. */
 static sy_action_t update_picker(void)
 {
     if (input_pressed(6, kb_Clear) || input_pressed(2, kb_Alpha)) {
@@ -139,6 +141,10 @@ static sy_action_t update_picker(void)
     if (input_pressed(6, kb_Enter)) {
         shipyard.picking = false;
         return SY_SLOT_ADD;
+    }
+    if (input_pressed(1, kb_Del) && world.have_systems && world.systems.slot_jobs) {
+        shipyard.picking = false;
+        return SY_SLOT_STOP;
     }
     return SY_NONE;
 }
@@ -156,20 +162,19 @@ sy_action_t shipyard_update(uint32_t now)
     if (shipyard.launching)
         return SY_NONE;
     if (shipyard.refit && input_pressed(2, kb_Alpha)) {   /* docked: a ship to fit */
-        uint8_t cs = shipyard_cur_section();
         shipyard.picking = true;
-        shipyard.pick = cs < NSECT ? cs : 0;
-        return SY_SLOT_QUERY;
+        shipyard.pick = shipyard.sec;
+        return SY_NONE;
     }
 
     if (input_repeat(7, kb_Up) && shipyard.row > 0)
         shipyard.row--;
-    if (input_repeat(7, kb_Down) && shipyard.row + 1 < shipyard.nrows)
+    if (input_repeat(7, kb_Down) && shipyard.row + 1 < nrows())
         shipyard.row++;
-    if (shipyard.row < shipyard.top)
-        shipyard.top = shipyard.row;
-    if (shipyard.row >= shipyard.top + SY_VISIBLE)
-        shipyard.top = (uint8_t)(shipyard.row - SY_VISIBLE + 1);
+    if (input_repeat(6, kb_Add))
+        turn_section(1);
+    else if (input_repeat(6, kb_Sub))
+        turn_section(-1);
 
     if (input_repeat(7, kb_Left))
         dir = -1;
@@ -177,8 +182,7 @@ sy_action_t shipyard_update(uint32_t now)
         dir = 1;
 
     if (shipyard.row >= SY_ROW_SLOTS)
-        slot = &shipyard.design.slot[shipyard.row_sec[shipyard.row]]
-                                    [shipyard.row_slot[shipyard.row]];
+        slot = &shipyard.design.slot[shipyard.sec][shipyard.row - SY_ROW_SLOTS];
 
     if (dir) {
         if (shipyard.row == SY_ROW_TEMPLATE && world.ntemplates) {
@@ -190,7 +194,7 @@ sy_action_t shipyard_update(uint32_t now)
         } else if (shipyard.row == SY_ROW_FRAME) {
             change_frame(dir);
         } else if (slot) {
-            *slot = cycle_part(*slot, shipyard.row_sec[shipyard.row], dir);
+            *slot = cycle_part(*slot, shipyard.sec, dir);
             shipyard.tpl = 0xFF;
         }
         mark_dirty(now);

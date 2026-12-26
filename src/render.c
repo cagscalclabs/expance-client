@@ -162,28 +162,42 @@ static union {
 static uint16_t vc_len[2];
 static uint8_t  vc_count[2];
 static bool     vc_valid[2];
-static uint8_t  vc_gen[2];
+static struct { uint16_t w, h; } vc_size[2][SPRITE_SLOTS];     /* the sprites' as drawn there; w 0: not drawn */
 static unsigned ovl_hash[2];
 static tmask_t  ovl_tiles[2];
 
-#define MIX(h, b) ((h) = (((h) << 3) | ((h) >> 21)) ^ (b))
+/* One more byte into a 24-bit hash: h x 257 + b. (Rotate and xor let small
+ * changes of two neighbours cancel out: a blip on the radar stayed put.) */
+#define MIX(h, b) ((h) += ((h) << 8) + (unsigned)(b))
+
+/* The tile columns from that of x0 to that of x1 (0..VIEW_W - 1), as bits; the
+ * tile row of y. Hundreds of times a frame: no shifts by a variable, which the
+ * eZ80 does a bit at a time in a library call. */
+#define DT_COL(x) ((uint8_t)((unsigned)((x) << (8 - DT_SHIFT)) >> 8))
+#define DT_ROW(y) ((uint8_t)((uint8_t)(y) >> DT_SHIFT))
+static const unsigned int upto_col[21] = {
+    0, 0x1, 0x3, 0x7, 0xF, 0x1F, 0x3F, 0x7F, 0xFF, 0x1FF, 0x3FF, 0x7FF, 0xFFF, 0x1FFF,
+    0x3FFF, 0x7FFF, 0xFFFF, 0x1FFFF, 0x3FFFF, 0x7FFFF, 0xFFFFF };
+static inline unsigned int tile_cols(int x0, int x1)
+{
+    return upto_col[DT_COL(x1) + 1] & ~upto_col[DT_COL(x0)];
+}
 
 /* Mark the box (x0, y0)-(x1, y1), inclusive, in the mask m. */
 static void tiles_add(unsigned int *m, int x0, int y0, int x1, int y1)
 {
     unsigned int bits;
-    int r;
+    uint8_t r, last;
     if (x1 < 0 || y1 < 0 || x0 >= VIEW_W || y0 >= VIEW_H || x1 < x0 || y1 < y0)
         return;
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 >= VIEW_W) x1 = VIEW_W - 1;
     if (y1 >= VIEW_H) y1 = VIEW_H - 1;
-    x0 >>= DT_SHIFT;
-    x1 >>= DT_SHIFT;
-    bits = ((2u << x1) - 1u) & ~((1u << x0) - 1u);
-    for (r = y0 >> DT_SHIFT; r <= (y1 >> DT_SHIFT); r++)
-        m[r] |= bits;
+    bits = tile_cols(x0, x1);
+    last = DT_ROW(y1);
+    for (r = DT_ROW(y0), m += r; r <= last; r++)
+        *m++ |= bits;
 }
 
 /* Overlay drawing in a play frame: only what touches these tiles is drawn
@@ -196,16 +210,17 @@ static unsigned int *only;
 static bool tiles_hit(const unsigned int *m, int x0, int y0, int x1, int y1)
 {
     unsigned int bits;
-    int r;
+    uint8_t r, last;
     if (x1 < 0 || y1 < 0 || x0 >= VIEW_W || y0 >= VIEW_H)
         return y0 >= VIEW_H;              /* below the view: not tracked, draw */
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 >= VIEW_W) x1 = VIEW_W - 1;
     if (y1 >= VIEW_H) y1 = VIEW_H - 1;
-    bits = ((2u << (x1 >> DT_SHIFT)) - 1u) & ~((1u << (x0 >> DT_SHIFT)) - 1u);
-    for (r = y0 >> DT_SHIFT; r <= (y1 >> DT_SHIFT); r++)
-        if (m[r] & bits)
+    bits = tile_cols(x0, x1);
+    last = DT_ROW(y1);
+    for (r = DT_ROW(y0), m += r; r <= last; r++)
+        if (*m++ & bits)
             return true;
     return false;
 }
@@ -224,11 +239,61 @@ static bool dirty(int x0, int y0, int x1, int y1)
     return true;
 }
 
+/* ---- the light of what shines nearby (VIEW's glow) -------------------
+ * The view's background colour, and those of the halo round the source, a
+ * sprite the server draws in them (PROTOCOL.md). They are palette entries no
+ * other sprite uses, set every frame: a change of light repaints nothing. */
+static const uint8_t glow_index[GLOW_RINGS + 1] = {33, 61, 75, 89, 117, 131, 145, 173, 187, 201};
+static const uint8_t glow_weight[GLOW_RINGS] = {234, 191, 152, 116, 84, 56, 33, 15, 3};     /* /256, innermost first */
+static bool glow_on, glow_drawn[2];          /* now; what each buffer holds */
+
+/* A palette value for a dim colour. The screen has 32 steps of red and blue
+ * and 64 of green: simply cut to those, one ring comes out greenish and the
+ * next reddish. So the brightest part is put on a step first, the others are
+ * scaled with it, and all are rounded, green to its finer step (bit 15). */
+static uint16_t glow_1555(const uint8_t *rgb)
+{
+    uint8_t top = rgb[0], k, c[3];
+    unsigned int step;
+    if (rgb[1] > top) top = rgb[1];
+    if (rgb[2] > top) top = rgb[2];
+    step = (top + 4u) & ~7u;
+    if (step > 248u)
+        step = 248u;
+    for (k = 0; k < 3; k++)
+        c[k] = top ? (uint8_t)((rgb[k] * step + top / 2) / top) : 0;
+    c[1] = (uint8_t)((c[1] + 2u) >> 2);
+    return (uint16_t)(((c[1] & 1u) << 15) | (((c[0] + 4u) >> 3) << 10) |
+                      ((unsigned)(c[1] >> 1) << 5) | ((c[2] + 4u) >> 3));
+}
+
+static void glow_palette(void)
+{
+    const glow_t *g = &world.view_glow;
+    uint8_t i, k, c[3];
+    if (!glow_on)
+        return;
+    gfx_palette[glow_index[0]] = glow_1555(g->ambient);
+    for (i = 0; i < GLOW_RINGS; i++) {
+        for (k = 0; k < 3; k++)
+            c[k] = (uint8_t)(g->ambient[k] +
+                             ((g->core[k] - g->ambient[k]) * (int)glow_weight[i]) / 256);
+        gfx_palette[glow_index[i + 1]] = glow_1555(c);
+    }
+}
+
+/* Clear the whole view to its background. */
+static void clear_view(void)
+{
+    gfx_SetColor(glow_on ? glow_index[0] : C_SPACE);
+    gfx_FillRectangle_NoClip(0, 0, VIEW_W, HUD_Y);
+}
+
 /* Fill the marked tiles with the background. */
 static void clear_tiles(const unsigned int *m)
 {
     uint8_t r, c, c0;
-    gfx_SetColor(C_SPACE);
+    gfx_SetColor(glow_on ? glow_index[0] : C_SPACE);
     for (r = 0; r < DT_ROWS; r++) {
         unsigned int b = m[r];
         if (b == DT_ALL) {
@@ -253,6 +318,32 @@ static void clear_tiles(const unsigned int *m)
 
 /* ---- text helpers --------------------------------------------------- */
 
+/* A full screen can take 100 ms or more to draw. Serviced once a frame, lwIP
+ * then falls behind what the server sends, and every answer comes later than
+ * the last. So pump again in the middle of a slow frame (a pump costs ms: not
+ * in a quick one). It only fills the RX ring: what is being drawn stays. */
+#define KEEP_UP_MS 70u
+static void keep_up(void)
+{
+    static uint8_t skip;
+    if (++skip & 3)
+        return;                      /* (asking the time is a division in lwIP) */
+    if (net_pump_due(KEEP_UP_MS)) {
+        net_pump();
+        input_sample();
+    }
+}
+
+void text_blit(const char *s, uint8_t *dst, uint8_t color, const uint8_t *font);  /* text_blit.s */
+static const uint8_t *font;
+static uint8_t text_size = 1;
+
+static void text_scale(uint8_t n)
+{
+    text_size = n;
+    gfx_SetTextScale(n, n);
+}
+
 static void text_width(const char *s, int x, int y, uint8_t color, int width)
 {
     if (measuring) {
@@ -267,8 +358,13 @@ static void text_width(const char *s, int x, int y, uint8_t color, int width)
     }
     if (only && !dirty(x, y, x + width, y + 15))
         return;
-    gfx_SetTextFGColor(color);
-    gfx_PrintStringXY(s, x, y);
+    if (text_size == 1) {
+        text_blit(s, &gfx_vbuffer[y][x], color, font);
+    } else {
+        gfx_SetTextFGColor(color);
+        gfx_PrintStringXY(s, x, y);
+    }
+    keep_up();
 }
 
 static void text(const char *s, int x, int y, uint8_t color)
@@ -349,16 +445,20 @@ static uint8_t text_wrap(const char *s, int x, int y, uint8_t cols, uint8_t colo
     return rows;
 }
 
-/* The flight HUD (y >= HUD_Y) is redrawn only when what it shows changes:
- * each of the two screen buffers remembers the signature of the HUD it
- * holds. Any other screen invalidates both. */
-static uint32_t hud_sig[2], radar_sig[2];
+/* The flight HUD (y >= HUD_Y) is redrawn only where what it shows changes:
+ * each of the two screen buffers remembers what is there (HUD_SIG_*, 0:
+ * something else) and the signature of each part. Any other screen
+ * invalidates both. */
+enum { HP_SHIP, HP_WEAPONS, HP_SPEED, HP_ENERGY, HP_STATUS, HP_N };
+static uint8_t  hud_sig[2];
+static unsigned hud_part[2][HP_N];
+static uint32_t radar_sig[2];
 #define RADAR_X 287
 #define RADAR_Y (HUD_Y + 24)
 #define RADAR_R 21
 static void frame_begin(void)
 {
-    gfx_SetTextScale(1, 1);
+    text_scale(1);
     gfx_FillScreen(C_SPACE);
     hud_sig[0] = hud_sig[1] = 0;
     radar_sig[0] = radar_sig[1] = 0;
@@ -417,6 +517,7 @@ void render_init(void)
     gfx_SetTextBGColor(C_TRANSPARENT);
     gfx_SetTextTransparentColor(C_TRANSPARENT);
     gfx_SetMonospaceFont(8);
+    font = gfx_SetCharData(0, NULL);
     gfx_FillScreen(C_SPACE);
     gfx_SwapDraw();
 }
@@ -522,6 +623,9 @@ static uint8_t chat_name_color(uint8_t ch)
     return ch == LOG_CHAT_WEB ? C_GREEN : ch == LOG_CHAT_OWN ? C_LTBLUE : C_CYAN;
 }
 
+/* Faded text over the view: dark grey is lost where space itself is lit. */
+#define VIEW_DIM (glow_on ? C_GREY : C_DIM)
+
 /* One log line; a chat line's sender in its own colour when bright. */
 static void log_line(const log_line_t *l, int x, int y, bool bright)
 {
@@ -529,7 +633,7 @@ static void log_line(const log_line_t *l, int x, int y, bool bright)
     uint8_t n = l->name_len;
     text(l->text, x + 1, y + 1, C_SPACE);        /* a shadow: readable over a planet */
     if (!bright || !n || n > PROTO_NAME_MAX + 1) {
-        text(l->text, x, y, bright ? channel_color(l->channel) : C_DIM);
+        text(l->text, x, y, bright ? channel_color(l->channel) : VIEW_DIM);
         return;
     }
     memcpy(name, l->text, n);
@@ -573,6 +677,18 @@ static char *fmt_range(char *p, uint32_t m)
     return p;
 }
 
+/* "87%", or "ERR" where the reading fails (void space). */
+static char *fmt_hull(char *p, uint8_t hull)
+{
+    if (hull == READ_ERR) {
+        memcpy(p, "ERR", 3);
+        return p + 3;
+    }
+    p = fmt_uint(p, hull, 1);
+    *p++ = '%';
+    return p;
+}
+
 /* Target label under the bracket / beside the arrow (an overlay). */
 static void target_label(int x, int y)
 {
@@ -584,8 +700,7 @@ static void target_label(int x, int y)
         return;
     p = fmt_range(p, world.st.target_range);
     memcpy(p, "  hull ", 7);
-    p = fmt_uint(p + 7, world.st.target_hull, 1);
-    *p++ = '%';
+    p = fmt_hull(p + 7, world.st.target_hull);
     *p = '\0';
     w = (int)gfx_GetStringWidth(buf);
     if (x - w / 2 < 0) x = w / 2;
@@ -609,7 +724,7 @@ static void draw_bracket(int x, int y, uint8_t h, uint8_t color)
     gfx_VertLine(x + h, y + h - k + 1, k);
 }
 
-static void draw_arrow(uint8_t angle, uint8_t color)
+static void draw_arrow(uint8_t angle, uint8_t color, bool label)
 {
     int16_t c = icos8(angle), s = isin8(angle);
     int x = VIEW_CX + ((c * 138) >> 7), y = VIEW_CY + ((s * 78) >> 7);
@@ -624,7 +739,8 @@ static void draw_arrow(uint8_t angle, uint8_t color)
         gfx_SetColor(color);
         gfx_FillTriangle(tx, ty, lx, ly, rx, ry);
     }
-    target_label(x - ((c * 18) >> 7), y - ((s * 18) >> 7) - 4);
+    if (label)
+        target_label(x - ((c * 18) >> 7), y - ((s * 18) >> 7) - 4);
 }
 
 static void draw_cross(int x, int y, uint8_t s, uint8_t color)
@@ -637,22 +753,35 @@ static void draw_cross(int x, int y, uint8_t s, uint8_t color)
     gfx_SetPixel((uint24_t)x, (uint8_t)y);
 }
 
-/* Offsets of the ops in a stored VIEW, the arrow left out (it is drawn with
- * the overlays, on top). *mark_at gets the offset of the target's marker (its
- * bracket or arrow), or -1: its label is an overlay either way, being wider
- * than the marker and changing without it. */
+/* A VIEW's markers: the target's (red or green) and the missions' arrows. */
+#define MARKS_MAX 2
+typedef struct {
+    int      target;             /* offset of its bracket or arrow, or -1 */
+    uint8_t  n;
+    uint16_t arrow[MARKS_MAX];
+} marks_t;
+
+/* Offsets of the ops in a stored VIEW, the arrows left out (they are drawn
+ * with the overlays, on top). m->target gets the offset of the target's
+ * marker: its label is an overlay either way, being wider than the marker
+ * and changing without it. */
 static uint8_t view_offsets(const uint8_t *v, uint16_t len, uint8_t count,
-                            uint16_t *offs, int *mark_at)
+                            uint16_t *offs, marks_t *m)
 {
     uint16_t pos = 0;
     uint8_t n = 0;
-    *mark_at = -1;
+    m->target = -1;
+    m->n = 0;
     while (count-- && pos < len) {
         uint8_t sz = proto_op_size(v[pos]);
         if (!sz || pos + 1u + sz > len)
             break;
-        if (v[pos] == OP_ARROW || v[pos] == OP_BRACKET)
-            *mark_at = (int)pos;
+        if (v[pos] == OP_ARROW || v[pos] == OP_BRACKET) {
+            if (v[pos + 1] == C_RED || v[pos + 1] == C_GREEN)
+                m->target = (int)pos;
+            else if (v[pos] == OP_ARROW && m->n < MARKS_MAX)
+                m->arrow[m->n++] = pos;
+        }
         if (v[pos] != OP_ARROW)
             offs[n++] = pos;
         pos = (uint16_t)(pos + 1u + sz);
@@ -722,9 +851,68 @@ static void op_tiles(unsigned int *m, const uint8_t *p)
         tiles_add(m, x0, y0, x1, y1);
 }
 
-static bool op_same(const uint8_t *a, const uint8_t *b)
+/* The same for an op as it was drawn in buffer b: a sprite may have been
+ * another size there. */
+static void op_tiles_drawn(unsigned int *m, const uint8_t *p, uint8_t b)
 {
-    return a[0] == b[0] && !memcmp(a + 1, b + 1, proto_op_size(a[0]));
+    if (p[0] == OP_SPRITE) {
+        int x = rd16(p + 2), y = rd16(p + 4);
+        if (vc_size[b][p[1]].w)
+            tiles_add(m, x, y, x + vc_size[b][p[1]].w - 1, y + vc_size[b][p[1]].h - 1);
+        return;
+    }
+    op_tiles(m, p);
+}
+
+/* Does op `is` look as `was` does in buffer b? */
+static bool op_same(const uint8_t *was, const uint8_t *is, uint8_t b)
+{
+    return was[0] == is[0] && was[2] == is[2] && was[4] == is[4] &&      /* (in a turn all moved) */
+           !memcmp(was + 1, is + 1, proto_op_size(was[0])) &&
+           (was[0] != OP_SPRITE || !SPRITE_CHANGED(b, was[1]));
+}
+
+/* Buffer b now shows every sprite as it is. */
+static void sprites_drawn(uint8_t b)
+{
+    uint8_t i;
+    int w, h;
+    for (i = 0; i < SPRITE_SLOTS; i++) {
+        if (!SPRITE_CHANGED(b, i))
+            continue;
+        if (!sprites_size(i, &w, &h))
+            w = h = 0;
+        vc_size[b][i].w = (uint16_t)w;
+        vc_size[b][i].h = (uint16_t)h;
+    }
+    memset(sprites_changed[b], 0, SPRITE_MASK);
+}
+
+/* gfx_Circle minds the screen's edges, not the clip region's: one across the
+ * view's lower edge would go on into the HUD. */
+static void draw_ring(int x, int y, int r, uint8_t color)
+{
+    int a = 0, b = r, e = 1 - r;
+    uint8_t i;
+    if (y + r < VIEW_H) {
+        gfx_Circle(x, y, r);
+        return;
+    }
+    while (a <= b) {
+        for (i = 0; i < 8; i++) {
+            int dx = i & 1 ? a : b, dy = i & 1 ? b : a;
+            int px = i & 2 ? x - dx : x + dx, py = i & 4 ? y - dy : y + dy;
+            if (px >= 0 && px < VIEW_W && py >= 0 && py < VIEW_H)
+                gfx_vbuffer[py][px] = color;
+        }
+        if (e < 0) {
+            e += 2 * a + 3;
+        } else {
+            e += 2 * (a - b) + 5;
+            b--;
+        }
+        a++;
+    }
 }
 
 /* Draw one op. The bytes were validated on receipt (ops, lengths, colours,
@@ -754,7 +942,7 @@ static void draw_op(sprite_batch_t *batch, const uint8_t *p)
         if (p[0] == OP_DISC)
             gfx_FillCircle(x, y, r);
         else
-            gfx_Circle(x, y, r);
+            draw_ring(x, y, r, color);
         break;
     }
     case OP_BRACKET:
@@ -781,17 +969,16 @@ static void draw_view(const uint16_t *offs, uint8_t n, const uint8_t *flag)
 {
     uint8_t i, k = 0;
     sprite_batch_t batch = {0};
-    uint32_t pumped = now_ms();
     for (i = n; i-- > 0;) {
         if (!flag[i])
             continue;
-        /* a frame full of large faces can take 200+ ms; keep lwIP serviced
-         * meanwhile (net_pump only fills the RX ring, so the VIEW being
-         * drawn here is untouched) */
-        if ((++k & 7) == 0 && (uint32_t)(now_ms() - pumped) >= 60u) {
-            net_pump();          /* a pump costs ms: only in a slow frame */
+        if ((++k & 7) == 0 && net_pump_due(KEEP_UP_MS)) {
+            /* A frame full of large faces: 200+ ms. lwIP can move the OS's RAM
+             * variables while it is serviced (its swap block, its log), and the
+             * sprite pool is one: let go of it, the next sprite finds it again. */
+            sprites_end_draw(&batch);
+            net_pump();
             input_sample();
-            pumped = now_ms();
         }
         draw_op(&batch, &world.view[offs[i]]);
     }
@@ -1103,6 +1290,8 @@ static bool rockets_left(unsigned *ready, unsigned *held)
 static void draw_radar(int cx, int cy, uint8_t r)
 {
     uint8_t i;
+    /* nothing outside the box a radar-only redraw clears (the target's mark) */
+    gfx_SetClipRegion(cx - r - 1, cy - r - 1, cx + r + 2, cy + r + 2);
     gfx_SetColor(C_DKBLUE);
     gfx_FillCircle(cx, cy, r);
     gfx_SetColor(C_DKCYAN);
@@ -1144,6 +1333,7 @@ static void draw_radar(int cx, int cy, uint8_t r)
     }
     gfx_SetColor(C_CYAN);
     gfx_SetPixel((uint24_t)cx, (uint8_t)cy);
+    gfx_SetClipRegion(0, 0, 320, 240);
 }
 
 /* Status words for the HUD: the most urgent condition, in plain words. */
@@ -1173,9 +1363,23 @@ static const char *status_word(uint32_t now, uint8_t *color)
         *color = (now & 256) ? C_RED : C_ORANGE;
         return "Overheat";
     }
+    if (world.st.gas <= 10) {               /* (collecting: 0x80 up) */
+        if (world.st.gas)
+            *color = C_ORANGE;
+        return world.st.gas ? "Gas low" : "No gas";
+    }
+    if (world.st.flags2 & (STF2_CLOAKED | STF2_CLOAK_WAIT)) {
+        bool up = world.st.flags2 & STF2_CLOAKED;
+        *color = up ? C_CYAN : C_YELLOW;
+        return up ? "Cloaked" : "Cloak soon";
+    }
     if (f & STF_DOCKED) {
         *color = C_CYAN;
         return "Docked";
+    }
+    if (world.st.gas != GAS_NONE && (world.st.gas & GAS_INTAKE)) {
+        *color = C_GREEN;
+        return "Collecting";
     }
     if (f & STF_ORBIT) {
         *color = C_CYAN;
@@ -1239,7 +1443,8 @@ static void draw_speed(const msg_status_t *st)
     text(setting + skip, x, HUD_ROW(1), set_speed || active ? C_GREY : C_DIM);
 }
 
-static void draw_hud(uint32_t now)
+/* One part of it, over C_PANEL. */
+static void draw_hud_part(uint8_t part, uint32_t now)
 {
     char buf[24];
     char *p;
@@ -1249,47 +1454,73 @@ static void draw_hud(uint32_t now)
     unsigned rk_ready, rk_held;
     int x;
 
+    switch (part) {
+    case HP_SHIP:
+        draw_shield(8, HUD_Y + 3);
+        draw_sections(14, HUD_Y + 8, now);
+        break;
+    case HP_WEAPONS:
+        draw_weapons(HUD_COL + 2, HUD_ROW(0) + 1);
+        break;
+    case HP_SPEED:
+        draw_speed(st);
+        break;
+    case HP_ENERGY:                      /* (the capacitor) and shields */
+        text("Energy", HUD_COL, HUD_ROW(2), C_GREY);
+        x = HUD_COL + (int)gfx_GetStringWidth("Energy") + 4;
+        bar(x, HUD_ROW(2), 36, st->capacitor, st->capacitor < 20 ? C_RED : C_YELLOW);
+        x += 42;
+        text("Shields", x, HUD_ROW(2), C_GREY);
+        x += (int)gfx_GetStringWidth("Shields") + 4;
+        if (st->shields == SHIELDS_NONE)
+            text("none", x, HUD_ROW(2), C_DIM);
+        else
+            bar(x, HUD_ROW(2), HUD_R - x > 40 ? 40 : (uint8_t)(HUD_R - x), st->shields, C_LTBLUE);
+        break;
+    default:                             /* rockets loaded (+ in the hold), the status word */
+        if (rockets_left(&rk_ready, &rk_held)) {
+            p = buf;
+            memcpy(p, "Ammo ", 5);
+            p = fmt_uint(p + 5, rk_ready, 1);
+            if (rk_held) {
+                *p++ = ' ';
+                *p++ = '+';
+                p = fmt_uint(p, rk_held, 1);
+            }
+            *p = '\0';
+            text(buf, HUD_COL, HUD_ROW(3), rk_ready ? C_GREY : rk_held ? C_YELLOW : C_ORANGE);
+        }
+        word = status_word(now, &wc);
+        text(word, HUD_R - (int)gfx_GetStringWidth(word), HUD_ROW(3), wc);
+        break;
+    }
+}
+
+static void draw_hud(uint32_t now)
+{
+    uint8_t i;
     gfx_SetColor(C_PANEL);
     gfx_FillRectangle(0, HUD_Y, 320, 240 - HUD_Y);
     gfx_SetColor(C_DKCYAN);
     gfx_HorizLine(0, HUD_Y, 320);
-
-    draw_shield(8, HUD_Y + 3);
-    draw_sections(14, HUD_Y + 8, now);
-
-    draw_weapons(HUD_COL + 2, HUD_ROW(0) + 1);
-
-    draw_speed(st);
-
-    /* row 3: energy (capacitor) and shields */
-    text("Energy", HUD_COL, HUD_ROW(2), C_GREY);
-    x = HUD_COL + (int)gfx_GetStringWidth("Energy") + 4;
-    bar(x, HUD_ROW(2), 36, st->capacitor, st->capacitor < 20 ? C_RED : C_YELLOW);
-    x += 42;
-    text("Shields", x, HUD_ROW(2), C_GREY);
-    x += (int)gfx_GetStringWidth("Shields") + 4;
-    if (st->shields == SHIELDS_NONE)
-        text("none", x, HUD_ROW(2), C_DIM);
-    else
-        bar(x, HUD_ROW(2), HUD_R - x > 40 ? 40 : (uint8_t)(HUD_R - x), st->shields, C_LTBLUE);
-
-    /* row 4: rockets loaded (+ in the hold), and the status word */
-    if (rockets_left(&rk_ready, &rk_held)) {
-        p = buf;
-        memcpy(p, "Ammo ", 5);
-        p = fmt_uint(p + 5, rk_ready, 1);
-        if (rk_held) {
-            *p++ = ' ';
-            *p++ = '+';
-            p = fmt_uint(p, rk_held, 1);
-        }
-        *p = '\0';
-        text(buf, HUD_COL, HUD_ROW(3), rk_ready ? C_GREY : rk_held ? C_YELLOW : C_ORANGE);
-    }
-    word = status_word(now, &wc);
-    text(word, HUD_R - (int)gfx_GetStringWidth(word), HUD_ROW(3), wc);
-
+    for (i = 0; i < HP_N; i++)
+        draw_hud_part(i, now);
     draw_radar(RADAR_X, RADAR_Y, RADAR_R);
+}
+
+/* The parts of the HUD in buffer b that show something else by now. */
+static void update_hud(uint8_t b, const unsigned *sig, uint32_t now)
+{
+    static const struct { uint8_t x, y, w, h; } box[HP_N] = {
+        {4, 1, 62, 47}, {72, 1, 195, 13}, {72, 14, 193, 9}, {72, 25, 193, 9}, {72, 36, 193, 9} };
+    uint8_t i;
+    for (i = 0; i < HP_N; i++) {
+        if (hud_part[b][i] == sig[i])
+            continue;
+        gfx_SetColor(C_PANEL);
+        gfx_FillRectangle_NoClip(box[i].x, HUD_Y + box[i].y, box[i].w, box[i].h);
+        draw_hud_part(i, now);
+    }
 }
 
 static void draw_overlays(uint32_t now)
@@ -1304,7 +1535,16 @@ static void draw_overlays(uint32_t now)
     bool fresh = chatting || (uint32_t)(now - world.log_ms) < 8000u;
 
     /* message log, top-left: newest message bright, older lines dim; with
-     * the chat window open, more of it, kept up, and every chat line bright */
+     * the chat window open, more of it, kept up, and every chat line bright;
+     * with the console open, the lines it is scrolled to instead */
+    if (world.hist_open) {
+        for (i = 0; i < HIST_SHOWN; i++) {
+            uint8_t age = world.hist_at + HIST_SHOWN - 1 - i;
+            if (age < world.hist_n)
+                log_line(game_hist_line(age), 2, 2 + i * 9, true);
+        }
+        shown = 0;
+    }
     for (i = 0; i < shown; i++) {
         const log_line_t *l = game_log_line(shown - 1 - i);
         if (!l->text[0])
@@ -1331,37 +1571,60 @@ static void draw_overlays(uint32_t now)
     }
     text_width(label, VIEW_W - 2 - width, VIEW_H - 10,
                (uint32_t)(now - world.credit_flash_ms) < 3000u && world.credit_flash_ms
-                   ? C_YELLOW : C_DIM, width);
+                   ? C_YELLOW : glow_on ? C_WHITE : C_DIM, width);   /* (a shadow took 8 ms) */
 
+    /* the reactor's gas, bottom-left: % of the tank */
+    if (world.st.gas != GAS_NONE) {
+        static char gas[10] = "Gas ";
+        static uint8_t shown_pct = 255;
+        uint8_t pct = world.st.gas & (uint8_t)~GAS_INTAKE;
+        if (pct != shown_pct) {
+            char *p = fmt_uint(gas + 4, pct, 1);
+            shown_pct = pct;
+            *p++ = '%';
+            *p = '\0';
+        }
+        text(gas, 2, VIEW_H - 10, world.st.gas & GAS_INTAKE ? C_GREEN : pct <= 10 ? C_RED :
+             pct <= 25 ? C_ORANGE : glow_on ? C_WHITE : C_DIM);
+    }
+
+    if (world.hist_open)
+        return;                      /* the rest would be drawn across the lines */
+    if (world.hint.text[0] && !(world.st.flags & STF_DESTROYED))
+        text(world.hint.text, 2, VIEW_H - 20, world.hint.color);
 #if defined(EXPANCE_PROBE) && !defined(DEBUG)   /* no console on hardware */
     text(probe_text[0], 2, VIEW_H - 28, C_YELLOW);
     text(probe_text[1], 2, VIEW_H - 19, C_YELLOW);
 #endif
     if (world.st.flags & STF_DESTROYED) {
-        gfx_SetTextScale(2, 2);
+        text_scale(2);
         text_center("SHIP LOST", 70, (now & 512) ? C_RED : C_ORANGE);
-        gfx_SetTextScale(1, 1);
+        text_scale(1);
         text_center("Awaiting a new commission...", 96, C_GREY);
     } else if (world.st.flags2 & STF2_BLACKOUT) {
-        gfx_SetTextScale(2, 2);
+        text_scale(2);
         text_center("POWER FAILURE", 52, (now & 512) ? C_RED : C_ORANGE);
-        gfx_SetTextScale(1, 1);
+        text_scale(1);
         text_center("Systems back at 25% charge - [trace] shed load", 72, C_GREY);
     } else if (world.st.flags & STF_BROWNOUT) {
         if (now & 512)
-            text_center("Low power - [trace] to shed load", 44, C_ORANGE);
+            text_center("Low power - [trace] to shed load", 62, C_ORANGE);
     } else if (world.st.flags & STF_DOCKED) {
         text_center("Docked - [y=] station", 60, C_CYAN);
     }
-    if (world.alert_ms && (uint32_t)(now - world.alert_ms) < 4000u && (now & 256)) {
-        text_center(world.alert_text, 30, C_RED);
-        if (world.alert_text[0] == 'A')          /* "ALERT: ... turned hostile" */
-            text_center("[graph] tactical", 40, C_GREY);
+    if (world.alert_ms && (uint32_t)(now - world.alert_ms) < 6000u && (now & 768)) {
+        text_center(world.alert_text[0], 40, C_RED);     /* (under the log's lines) */
+        if (world.alert_text[1][0])
+            text_center(world.alert_text[1], 50, C_RED);
+        else if (world.alert_text[0][0] == 'A')          /* "ALERT: ... turned hostile" */
+            text_center("[graph] tactical", 50, C_GREY);
     }
 }
 
 /* ---- chat window (over the HUD while [ln] is open) ------------------ */
+#define HUD_SIG_HUD  1u
 #define HUD_SIG_CHAT 2u                  /* hud_sig while the chat window is up */
+#define HUD_SIG_HIST 4u                  /* ... or the console */
 #define CHAT_Y       HUD_Y
 #define CHAT_BOX_Y   (CHAT_Y + 14)
 #define CHAT_BOX_H   17
@@ -1474,7 +1737,43 @@ static void draw_chat_panel(uint32_t now)
         chat_keys(keys, 6, CHAT_Y + 37);
 }
 
-#define HUD_MIX(b) (h = ((h << 3) | (h >> 21)) ^ (b))
+/* ---- console (the same window, while [log] is open) ------------------ */
+static uint32_t hist_signature(void)
+{
+    return ((uint32_t)world.hist_n << 8 | world.hist_at) + 1u;
+}
+
+static void draw_hist_panel(void)
+{
+    static const char *const keys[] = {"up/down", "line", "< >", "page", "clear", "close"};
+    char buf[16], *p = buf;
+    uint8_t most = world.hist_n > HIST_SHOWN ? world.hist_n - HIST_SHOWN : 0;
+
+    gfx_SetClipRegion(0, 0, 320, 240);
+    gfx_SetColor(C_PANEL);
+    gfx_FillRectangle_NoClip(0, CHAT_Y, 320, 240 - CHAT_Y);
+    gfx_SetColor(C_DKCYAN);
+    gfx_HorizLine_NoClip(0, CHAT_Y, 320);
+    gfx_FillRectangle_NoClip(0, CHAT_Y, 36, 11);
+    text("LOG", 6, CHAT_Y + 2, C_WHITE);
+    text("chat, alerts, messages", 44, CHAT_Y + 2, C_DIM);
+    p = fmt_uint(p, world.hist_n, 1);
+    memcpy(p, " lines", 7);
+    text(buf, 316 - 8 * (int)strlen(buf), CHAT_Y + 3, C_GREY);
+
+    /* where the lines shown are among all of them: oldest left, newest right */
+    round_box(3, CHAT_BOX_Y, 314, CHAT_BOX_H, C_SPACE, C_CYAN, C_PANEL);
+    {
+        unsigned n = world.hist_n ? world.hist_n : 1;
+        unsigned w = most ? 306u * HIST_SHOWN / n : 306u;
+        unsigned x = most ? (306u - w) * (unsigned)(most - world.hist_at) / most : 0;
+        gfx_SetColor(world.hist_at ? C_DKCYAN : C_CYAN);
+        gfx_FillRectangle_NoClip(7 + x, CHAT_BOX_Y + 5, w, 7);
+    }
+    chat_keys(keys, 6, CHAT_Y + 37);
+}
+
+#define HUD_MIX(b) MIX(h, b)
 
 /* What the radar shows, hashed: the contacts and the locked target. */
 static uint32_t radar_signature(void)
@@ -1491,49 +1790,63 @@ static uint32_t radar_signature(void)
 }
 #undef HUD_MIX
 
-/* What the rest of the flight HUD shows, hashed: the status fields it
- * draws (flags through the weapons: not the position, heading or target
- * range, which change all the time), hit highlights and, only while
- * something blinks, the blink phase. Never 0. */
-static uint32_t hud_signature(uint32_t now)
+/* What each part of the flight HUD shows, hashed: the status fields it
+ * draws, hit highlights and, only while something blinks, the blink phase. */
+static void hud_signature(unsigned *sig, uint32_t now)
 {
-    /* rotate-xor in the native 24-bit int: a 32-bit multiply per byte
-     * (FNV) costs several ms a frame on the eZ80 */
+    const msg_status_t *st = &world.st;
     unsigned h = 0x5A17u;
     const uint8_t *p;
+    const char *word;
     unsigned n;
     uint8_t i, blink = 0;
 
-#define HUD_MIX(b) (h = ((h << 3) | (h >> 21)) ^ (b))
-    for (p = (const uint8_t *)&world.st.flags,
-         n = (unsigned)(offsetof(msg_status_t, target_id) - offsetof(msg_status_t, flags));
-         n--; p++)
-        HUD_MIX(*p);
+#define HUD_MIX(b) MIX(h, b)
+#define HUD_MIX_FROM(a, z) \
+    for (p = (const uint8_t *)&st->a, n = (unsigned)(offsetof(msg_status_t, z) - offsetof(msg_status_t, a)); n--; p++) \
+        HUD_MIX(*p)
+    HUD_MIX_FROM(sec, weapon_sel);              /* the sections, the shield's facets */
     for (i = 0; i < NSECT; i++) {
         HUD_MIX(world.hit_flash[i]);
-        if (world.st.sec[i].heat > 100)
-            blink |= (now & 128) ? 1 : 2;           /* heat_color() */
+        if (st->sec[i].heat > 100)
+            blink = (now & 128) ? 1 : 2;        /* heat_color() */
     }
-    HUD_MIX(world.st.flags2);
-    if ((world.st.flags & (STF_BROWNOUT | STF_OVERHEAT)) || world.st.flags2)
-        blink |= (now & 256) ? 4 : 8;               /* status_word() */
-    if (world.st.flags2 & STF2_BLACKOUT)
-        blink |= (now & 512) ? 16 : 32;             /* POWER FAILURE */
     HUD_MIX(blink);
+    sig[HP_SHIP] = h;
+    h = 0x5A17u;
+    HUD_MIX_FROM(weapon_sel, target_id);
+    sig[HP_WEAPONS] = h;
+    word = status_word(now, &i);                /* (with the ammunition) */
+    HUD_MIX((unsigned)word);
+    HUD_MIX(i);
+    sig[HP_STATUS] = h;
+    h = 0x5A17u;
+    HUD_MIX_FROM(speed, capacitor);
+    HUD_MIX(st->flags & STF_WARPING);
+    sig[HP_SPEED] = h;
+    h = 0x5A17u;
+    HUD_MIX(st->capacitor);
+    HUD_MIX(st->shields);
+    sig[HP_ENERGY] = h;
+#undef HUD_MIX_FROM
 #undef HUD_MIX
-    return (uint32_t)(h & 0xFFFFFFu) | 1u;
 }
 
 /* The overlays over the view, after the VIEW ops: the target's arrow and
  * label, the cockpit struts and the text. Measuring (no drawing) builds ovl_h and the
  * tiles they cover. */
-static void play_overlays(int mark_at, uint32_t now)
+static void play_overlays(const marks_t *m, uint32_t now)
 {
-    if (mark_at >= 0) {
-        const uint8_t *p = &world.view[mark_at];
+    uint8_t i;
+    for (i = 0; i < m->n; i++) {
+        const uint8_t *p = &world.view[m->arrow[i]];
+        draw_arrow(p[2], p[1], false);
+    }
+    if (m->target >= 0) {
+        const uint8_t *p = &world.view[m->target];
         int x0, y0, x1, y1;
         if (p[0] == OP_ARROW)
-            draw_arrow(p[2], p[1]);
+            draw_arrow(p[2], p[1], true);
         else if (op_rect(p, &x0, &y0, &x1, &y1) &&
                  x1 >= 0 && y1 >= 0 && x0 < VIEW_W && y0 < VIEW_H)
             target_label((x0 + x1) / 2, y1 + 3);
@@ -1558,7 +1871,7 @@ void render_play(uint32_t now)
     static tmask_t stale, ovl_new;
     bool warping = (world.st.flags & STF_WARPING) || (world.view_flags & VIEWF_WARP);
     uint8_t b = draw_buf, n, no, i, j, pass;
-    int mark_at, old_mark;
+    marks_t marks, old_marks;
     bool full, grew, same_view = false;
     PROBE_T0();
 #ifdef EXPANCE_PROBE
@@ -1568,14 +1881,17 @@ void render_play(uint32_t now)
 #define TK(i) do { } while (0)
 #endif
 
-    uint32_t sig = world.chat_open ? HUD_SIG_CHAT : hud_signature(now);
-    uint32_t rsig = world.chat_open ? 0 : radar_signature();
+    bool window = world.chat_open || world.hist_open;     /* over the HUD */
+    uint8_t sig = world.chat_open ? HUD_SIG_CHAT : window ? HUD_SIG_HIST : HUD_SIG_HUD;
+    uint32_t rsig = window ? 0 : radar_signature();
     bool hud_ok = sig == hud_sig[b];
-    bool radar_ok = hud_ok && (world.chat_open || rsig == radar_sig[b]);
+    bool radar_ok = hud_ok && (window || rsig == radar_sig[b]);
 
     world.chart_valid = false;
-    gfx_SetTextScale(1, 1);
-    n = view_offsets(world.view, world.view_len, world.view_count, offs, &mark_at);
+    text_scale(1);
+    glow_on = (world.view_flags & VIEWF_GLOW) != 0;
+    glow_palette();
+    n = view_offsets(world.view, world.view_len, world.view_count, offs, &marks);
     TK(PT_SIGS);
 
     /* Warp streaks invalidate the buffer every frame, so there is no
@@ -1586,19 +1902,26 @@ void render_play(uint32_t now)
         mark = ovl_new;
         ovl_h = 0x3B1Du;
         gfx_SetClipRegion(0, 0, VIEW_W, VIEW_H);
-        play_overlays(mark_at, now);
+        play_overlays(&marks, now);
         measuring = false;
         mark = NULL;
     }
     TK(PT_MEASURE);
 
-    full = !hud_ok || warping || !vc_valid[b] || vc_gen[b] != sprites_gen;
+    same_view = !world.view_turn || (vc_len[b] == world.view_len && vc_count[b] == world.view_count &&
+                                     !memcmp(cache.ops[b], world.view, world.view_len));
+    /* (in a turn every star has moved: finding out what has not costs more
+     * than it saves) */
+    full = !hud_ok || warping || !vc_valid[b] ||
+           glow_on != glow_drawn[b] || !same_view;
+    if (full)
+        same_view = false;               /* (this buffer is to remember it) */
 #ifdef EXPANCE_VERIFY_REDRAW
     if (full) {
         static uint16_t nfull;
         if ((++nfull & 15) == 1)
-            dbg_printf("full redraw #%u: hud_ok=%u warp=%u valid=%u gen=%u/%u\n", nfull,
-                       hud_ok, warping, vc_valid[b], vc_gen[b], sprites_gen);
+            dbg_printf("full redraw #%u: hud_ok=%u warp=%u valid=%u\n", nfull,
+                       hud_ok, warping, vc_valid[b]);
     }
 #endif
     if (full) {
@@ -1615,31 +1938,34 @@ void render_play(uint32_t now)
         }
         same_view = vc_len[b] == world.view_len && vc_count[b] == world.view_count &&
                     !memcmp(cache.ops[b], world.view, world.view_len);
+        for (i = 0; same_view && i < SPRITE_MASK; i++)
+            if (sprites_changed[b][i])
+                same_view = false;
         if (same_view)
             no = j = n;                          /* same VIEW: nothing to diff */
         else
-            no = view_offsets(cache.ops[b], vc_len[b], vc_count[b], old_offs, &old_mark), j = 0;
+            no = view_offsets(cache.ops[b], vc_len[b], vc_count[b], old_offs, &old_marks), j = 0;
         i = j;
         while (i < no && j < n) {
             const uint8_t *o = &cache.ops[b][old_offs[i]], *w = &world.view[offs[j]];
-            if (op_same(o, w)) {
+            if (op_same(o, w, b)) {
                 i++;
                 j++;
-            } else if (i + 1 < no && op_same(&cache.ops[b][old_offs[i + 1]], w)) {
-                op_tiles(stale, o);                         /* dropped */
+            } else if (i + 1 < no && op_same(&cache.ops[b][old_offs[i + 1]], w, b)) {
+                op_tiles_drawn(stale, o, b);                        /* dropped */
                 i++;
-            } else if (j + 1 < n && op_same(o, &world.view[offs[j + 1]])) {
+            } else if (j + 1 < n && op_same(o, &world.view[offs[j + 1]], b)) {
                 op_tiles(stale, w);                         /* inserted */
                 j++;
             } else {
-                op_tiles(stale, o);
+                op_tiles_drawn(stale, o, b);
                 op_tiles(stale, w);
                 i++;
                 j++;
             }
         }
         for (; i < no; i++)
-            op_tiles(stale, &cache.ops[b][old_offs[i]]);
+            op_tiles_drawn(stale, &cache.ops[b][old_offs[i]], b);
         for (; j < n; j++)
             op_tiles(stale, &world.view[offs[j]]);
 
@@ -1663,9 +1989,9 @@ void render_play(uint32_t now)
             if (y0 < 0) y0 = 0;
             if (x1 >= VIEW_W) x1 = VIEW_W - 1;
             if (y1 >= VIEW_H) y1 = VIEW_H - 1;
-            box_bits[j] = ((2u << (x1 >> DT_SHIFT)) - 1u) & ~((1u << (x0 >> DT_SHIFT)) - 1u);
-            box_r0[j] = (uint8_t)(y0 >> DT_SHIFT);
-            box_r1[j] = (uint8_t)(y1 >> DT_SHIFT);
+            box_bits[j] = tile_cols(x0, x1);
+            box_r0[j] = DT_ROW(y0);
+            box_r1[j] = DT_ROW(y1);
         }
         for (pass = 0; grew && pass < 8; pass++) {
             grew = false;
@@ -1698,10 +2024,12 @@ void render_play(uint32_t now)
     }
 
     if (!hud_ok) {
-        gfx_FillScreen(C_SPACE);
-    } else if (full) {
         gfx_SetColor(C_SPACE);
-        gfx_FillRectangle_NoClip(0, 0, VIEW_W, HUD_Y);
+        gfx_FillRectangle_NoClip(0, HUD_Y, 320, 240 - HUD_Y);
+    }
+    if (full) {
+        clear_view();
+        glow_drawn[b] = glow_on;
     } else {
         for (i = 0; i < DT_ROWS; i++)
             stale[i] &= DT_ALL;
@@ -1717,7 +2045,7 @@ void render_play(uint32_t now)
     TK(PT_CLEAR);
     if (!full)
         only = stale;                    /* unchanged overlays elsewhere: on screen */
-    play_overlays(mark_at, now);
+    play_overlays(&marks, now);
     only = NULL;
     TK(PT_OVL);
 
@@ -1752,12 +2080,11 @@ void render_play(uint32_t now)
                     }
                 }
             if (!pass) {                         /* now the full redraw */
-                gfx_SetColor(C_SPACE);
-                gfx_FillRectangle_NoClip(0, 0, VIEW_W, HUD_Y);
+                clear_view();
                 memset(flag, 1, n);
                 gfx_SetClipRegion(0, 0, VIEW_W, VIEW_H);
                 draw_view(offs, n, flag);
-                play_overlays(mark_at, now);
+                play_overlays(&marks, now);
             }
         }
         checked++;
@@ -1772,9 +2099,9 @@ void render_play(uint32_t now)
 #endif
     /* what this buffer now holds */
     vc_valid[b] = !warping;
+    sprites_drawn(b);
     if (!warping) {
         if (!same_view) {
-            vc_gen[b] = sprites_gen;
             vc_len[b] = world.view_len;
             vc_count[b] = world.view_count;
             memcpy(cache.ops[b], world.view, world.view_len);
@@ -1783,18 +2110,53 @@ void render_play(uint32_t now)
         memcpy(ovl_tiles[b], ovl_new, sizeof ovl_new);
     }
 
-    if (world.chat_open) {
-        uint32_t csig = chat_signature(now);
+    if (window) {
+        uint32_t csig = world.chat_open ? chat_signature(now) : hist_signature();
         if (!hud_ok || csig != chat_sig[b]) {   /* the window, only when it changes */
-            draw_chat_panel(now);
+            if (world.chat_open)
+                draw_chat_panel(now);
+            else
+                draw_hist_panel();
             chat_sig[b] = csig;
         }
         hud_sig[b] = sig;
-    } else if (!hud_ok) {
-        draw_hud(now);               /* (radar included) */
-        hud_sig[b] = sig;
-        radar_sig[b] = rsig;
-    } else if (!radar_ok) {
+    } else {
+        unsigned parts[HP_N];
+        hud_signature(parts, now);
+        if (!hud_ok) {
+            draw_hud(now);           /* (radar included) */
+            hud_sig[b] = sig;
+            radar_sig[b] = rsig;
+        } else {
+            update_hud(b, parts, now);
+        }
+        memcpy(hud_part[b], parts, sizeof parts);
+#ifdef EXPANCE_VERIFY_REDRAW
+        if (hud_ok && radar_ok) {    /* the same for the HUD: a few rows a frame */
+            static uint8_t at;
+            static uint16_t good, wrong;
+            unsigned sum[2] = {0, 0};
+            uint8_t k, y;
+            unsigned x;
+            for (k = 0; k < 2; k++) {
+                for (y = at; y < at + 6; y++)
+                    for (x = 0; x < 320; x++)
+                        MIX(sum[k], gfx_vbuffer[HUD_Y + y][x]);
+                if (!k)
+                    draw_hud(now);
+            }
+            if (sum[0] != sum[1]) {
+                wrong++;
+                dbg_printf("HUD MISMATCH rows %u.. flags %02x %02x grav %u gas %u cap %u sh %u nc %u\n", at, world.st.flags,
+                           world.st.flags2, world.st.grav, world.st.gas, world.st.capacitor, world.st.shields, world.ncontacts);
+            } else if (!(++good & 15)) {
+                dbg_printf("hud verify: %u right, %u wrong\n", good, wrong);
+            }
+            at = at >= 42 ? 0 : (uint8_t)(at + 6);
+        }
+#endif
+    }
+    if (!window && !radar_ok && hud_ok) {
         gfx_SetColor(C_PANEL);
         gfx_FillRectangle_NoClip(RADAR_X - RADAR_R - 1, RADAR_Y - RADAR_R - 1,
                                  2 * RADAR_R + 3, 2 * RADAR_R + 3);
@@ -1812,10 +2174,24 @@ void render_play(uint32_t now)
 
 /* ---- shipyard ------------------------------------------------------- */
 
+/* The schematic has the left column to itself (x 0..128): with 4 slots in
+ * every section it reaches down to y 219. Everything else is on the right:
+ * the design, the hull and one section's slots, then the selected row's
+ * details, the ship's stats, the slot being added and the server's answer.
+ * Text is 8 px a character: SY_COLS of them fit there. The keys are the two
+ * lines at the bottom. */
 #define SY_LIST_X   134
+#define SY_COLS     22
 #define SY_LIST_Y   18
 #define SY_ROW_H    11
-#define SY_VAL_X    54          /* value column, after "Design"/"Fore 1" */
+#define SY_VAL_X    56          /* value column, after "Design"/"Slot 1" */
+#define SY_SEC_Y    42          /* the section's name ... */
+#define SY_SLOT_Y   53          /* ... and its slots (up to MAX_SLOTS) */
+#define SY_INFO_Y   100         /* the selected row: 3 lines */
+#define SY_STAT_Y   133         /* the ship: 5 lines of 9 px (6 of 8) */
+#define SY_YARD_Y   181         /* the slot being added */
+#define SY_NOTE_Y   191         /* the server's answer: 3 lines */
+#define SY_KEYS_Y   221
 #define SYS_NOTE_MS 5000u       /* a workshop reply stays up this long */
 
 static const char *part_name(uint8_t id)
@@ -1824,23 +2200,24 @@ static const char *part_name(uint8_t id)
     return id == 0 ? "-- empty --" : p ? p->name : "?";
 }
 
-/* True if a list row's value would run into the "< >" markers. */
-static bool sy_long_value(uint8_t row)
+static char *fmt_secs(char *p, uint16_t s)
 {
-    const char *v;
-    if (row == SY_ROW_TEMPLATE)
-        v = shipyard.tpl == 0xFF ? "(custom)" : world.templates[shipyard.tpl].name;
-    else if (row == SY_ROW_FRAME)
-        return false;
-    else
-        v = part_name(shipyard.design.slot[shipyard.row_sec[row]][shipyard.row_slot[row]]);
-    return SY_LIST_X + SY_VAL_X + (int)gfx_GetStringWidth(v) > 312 - 18;
+    if (s >= 120u) {
+        p = fmt_u32(p, (s + 30u) / 60u);
+        memcpy(p, " min", 4);
+        return p + 4;
+    }
+    p = fmt_u32(p, s);
+    *p++ = ' ';
+    *p++ = 's';
+    return p;
 }
 
 /* Section box on the schematic: label above, part abbreviations inside. */
-static void sy_box(uint8_t s, int x, int y, bool hi)
+static void sy_box(uint8_t s, int x, int y)
 {
     const design_t *d = &shipyard.design;
+    bool hi = s == shipyard.sec;
     uint8_t i, n = d->n[s];
     int h = 3 + 9 * (n ? n : 1);
 
@@ -1853,14 +2230,9 @@ static void sy_box(uint8_t s, int x, int y, bool hi)
         text(d->slot[s][i] ? (pt ? pt->abbr : "?") : ".", x + 4, y + 2 + i * 9,
              d->slot[s][i] ? C_WHITE : C_DIM);
     }
-    /* label: the section's name (armor is in the details column) */
     text(section_short[s], x, y - 9, hi ? C_CYAN : C_GREY);
 }
 
-/* Ship stats under the schematic: "Label value" items flowed left to right
- * inside the left column (x 4..128), 9 px lines, 8 px if it takes six. */
-#define SY_STAT_W    124
-#define SY_STAT_Y    172
 static uint8_t sy_item_col[SY_STAT_MAX];
 static uint8_t sy_nitems;
 
@@ -1872,13 +2244,14 @@ static char *sy_add(const char *label, uint8_t color)
     return p + strlen(p);
 }
 
+/* Ship stats: "Label value" items flowed left to right. */
 static void sy_stats(const msg_design_result_t *r)
 {
     static uint8_t line[SY_STAT_MAX];
     static int xs[SY_STAT_MAX];
     char *p;
     uint8_t i, nl = 0, pitch;
-    int x = 4;
+    int x = SY_LIST_X;
 
     sy_nitems = 0;
     fmt_speed(sy_add("Speed ", C_GREY), r->max_speed, 0);
@@ -1893,16 +2266,10 @@ static void sy_stats(const msg_design_result_t *r)
     *p++ = '/';
     p = fmt_tenths(p, r->gen);
     *p = '\0';
-    p = fmt_uint(sy_add("Mass ", C_GREY), r->mass, 1);
-    *p++ = 't';
-    *p = '\0';
     p = fmt_uint(sy_add("Turn ", C_GREY), r->turn, 1);
     *p = '\0';
-    if (r->shields) {
-        p = fmt_uint(sy_add("Shields ", C_GREY), r->shields, 1);
-        *p = '\0';
-    }
-    p = fmt_uint(sy_add("Rounds ", r->rockets ? C_GREY : C_DIM), r->rockets, 1);
+    p = fmt_uint(sy_add("Mass ", C_GREY), r->mass, 1);
+    *p++ = 't';
     *p = '\0';
     if (r->hold_kg) {
         /* cargo capacity in tonnes, tenths shown when not whole */
@@ -1911,11 +2278,17 @@ static void sy_stats(const msg_design_result_t *r)
         *p++ = 't';
         *p = '\0';
     }
+    if (r->shields) {
+        p = fmt_uint(sy_add("Shields ", C_GREY), r->shields, 1);
+        *p = '\0';
+    }
+    p = fmt_uint(sy_add("Rounds ", r->rockets ? C_GREY : C_DIM), r->rockets, 1);
+    *p = '\0';
 
     for (i = 0; i < sy_nitems; i++) {
         int w = (int)gfx_GetStringWidth(cache.items[i]);
-        if (x > 4 && x + w > 4 + SY_STAT_W) {
-            x = 4;
+        if (x > SY_LIST_X && x + w > 318) {
+            x = SY_LIST_X;
             nl++;
         }
         line[i] = nl;
@@ -1933,14 +2306,156 @@ static int sy_box_h(uint8_t s)
     return 3 + 9 * (n ? n : 1);
 }
 
-static void sy_picker(uint32_t now);
+static void sy_schematic(void)          /* nose up */
+{
+    int mid = 28 + sy_box_h(SEC_FORE) + 12, bot = mid + sy_box_h(SEC_DORSAL) + 11;
+    int y = bot + sy_box_h(SEC_VENTRAL) + 12;
+
+    sy_box(SEC_FORE, 46, 28);
+    sy_box(SEC_PORT, 4, mid);
+    sy_box(SEC_DORSAL, 46, mid);
+    sy_box(SEC_STBD, 88, mid);
+    sy_box(SEC_VENTRAL, 46, bot);
+    sy_box(SEC_AFT, 46, y);
+}
+
+/* One row of the list: its label and value, "< >" when selected (where
+ * there is room for them). */
+static void sy_row(uint8_t row, int y, const char *label, const char *value, uint8_t color,
+                   uint32_t now)
+{
+    if (row == shipyard.row && !shipyard.picking) {
+        uint8_t c = (now & 256) ? C_CYAN : C_DKCYAN;
+        gfx_SetColor(C_DKBLUE);
+        gfx_FillRectangle(SY_LIST_X - 3, y - 2, 320 - SY_LIST_X + 2, SY_ROW_H);
+        gfx_SetColor(C_CYAN);
+        gfx_Rectangle(SY_LIST_X - 3, y - 2, 320 - SY_LIST_X + 2, SY_ROW_H);
+        if (SY_LIST_X + SY_VAL_X + (int)gfx_GetStringWidth(value) <= 294) {
+            text("<", 296, y, c);
+            text(">", 306, y, c);
+        }
+    }
+    text(label, SY_LIST_X, y, C_GREY);
+    text(value, SY_LIST_X + SY_VAL_X, y, color);
+}
+
+/* "Label 123" at the details' line n */
+static void sy_info(const char *label, uint32_t v, const char *unit, uint8_t n)
+{
+    char buf[32];
+    char *p = buf;
+    strcpy(p, label);
+    p = fmt_u32(p + strlen(p), v);
+    strcpy(p, unit);
+    text(buf, SY_LIST_X, SY_INFO_Y + n * 10, C_GREY);
+}
+
+static void sy_details(const frame_t *f)
+{
+    char buf[32];
+    char *p = buf;
+
+    if (shipyard.row == SY_ROW_TEMPLATE) {
+        if (shipyard.tpl != 0xFF)
+            text_wrap(world.templates[shipyard.tpl].blurb, SY_LIST_X, SY_INFO_Y, SY_COLS,
+                      C_GREY, 3);
+    } else if (shipyard.row == SY_ROW_FRAME) {
+        if (f) {
+            sy_info("Section strength ", f->structure, "", 0);
+            sy_info("Core strength ", f->keel, "", 1);
+            sy_info("Cost ", f->cost, " cr", 2);
+        }
+    } else {
+        const part_t *pt = game_part(shipyard.design.slot[shipyard.sec]
+                                                         [shipyard.row - SY_ROW_SLOTS]);
+        if (!pt) {
+            text("Empty slot", SY_LIST_X, SY_INFO_Y, C_DIM);
+            return;
+        }
+        text_wrap(pt->blurb, SY_LIST_X, SY_INFO_Y, SY_COLS, C_GREY, 2);
+        p = fmt_u32(p, pt->cost);            /* "14000 cr  30t  -18.0PU" */
+        memcpy(p, " cr  ", 5);
+        p = fmt_uint(p + 5, pt->mass, 1);
+        *p++ = 't';
+        if (pt->power) {
+            *p++ = ' ';
+            *p++ = ' ';
+            *p++ = pt->power < 0 ? '-' : '+';
+            p = fmt_tenths(p, (uint32_t)(pt->power < 0 ? -pt->power : pt->power));
+            *p++ = 'P';
+            *p++ = 'U';
+        }
+        *p = '\0';
+        text(buf, SY_LIST_X, SY_INFO_Y + 20, C_DIM);
+    }
+}
+
+/* ALPHA in a refit: which section gets a new slot, from the ship's SYSTEMS
+ * (room per section, what it takes). In place of the list and the details. */
+static void sy_picker(uint32_t now)
+{
+    const msg_systems_t *sy = &world.systems;
+    char buf[32];
+    char *p;
+    uint8_t s;
+    int y = SY_LIST_Y + 15;
+
+    gfx_SetColor(C_CYAN);
+    gfx_Rectangle(SY_LIST_X - 4, SY_LIST_Y - 2, 320 - SY_LIST_X + 4, SY_STAT_Y - SY_LIST_Y);
+    text("Add a slot to:", SY_LIST_X, SY_LIST_Y + 2, C_CYAN);
+    for (s = 0; s < NSECT; s++, y += SY_ROW_H) {
+        bool room = world.have_systems && (sy->slot_mask >> s) & 1;
+        if (s == shipyard.pick) {
+            gfx_SetColor(C_DKBLUE);
+            gfx_FillRectangle(SY_LIST_X - 3, y - 2, 320 - SY_LIST_X + 2, SY_ROW_H);
+            text(">", SY_LIST_X, y, (now & 256) ? C_CYAN : C_DKCYAN);
+        }
+        text(section_names[s], SY_LIST_X + 10, y, room ? C_WHITE : C_DIM);
+        text(!world.have_systems ? "..." : room ? "+1 slot" : "full", SY_LIST_X + 100, y,
+             room ? C_GREEN : C_DIM);
+    }
+    if (world.have_systems) {                /* what one takes, and what is aboard */
+        uint16_t have = sy->plates[sy->hull_alloy];
+        p = buf;
+        memcpy(p, "Kit 1/", 6);
+        p = fmt_uint(p + 6, sy->kits, 1);
+        memcpy(p, " Plates ", 8);
+        p = fmt_uint(p + 8, sy->slot_plates, 1);
+        *p++ = '/';
+        p = fmt_uint(p, have, 1);
+        *p = '\0';
+        text(buf, SY_LIST_X, y + 2, sy->kits && have >= sy->slot_plates ? C_GREY : C_ORANGE);
+    }
+    text(world.have_systems && sy->slot_jobs ? "ENTER add DEL stop job" : "ENTER add  CLEAR close",
+         SY_LIST_X, y + 13, C_DIM);
+}
+
+/* The slot being added: "Fore slot: 45 s +1" */
+static void sy_yard(void)
+{
+    const msg_systems_t *sy = &world.systems;
+    char buf[32];
+    char *p = buf;
+
+    if (!shipyard.refit || !world.have_systems || !sy->slot_jobs)
+        return;
+    strcpy(p, section_short[sy->slot_section]);
+    p += strlen(p);
+    memcpy(p, " slot: ", 7);
+    p = fmt_secs(p + 7, sy->slot_left);
+    if (sy->slot_jobs > 1) {
+        *p++ = ' ';
+        *p++ = '+';
+        p = fmt_uint(p, sy->slot_jobs - 1u, 1);
+    }
+    *p = '\0';
+    text(buf, SY_LIST_X, SY_YARD_Y, C_YELLOW);
+}
 
 void render_shipyard(uint32_t now)
 {
     const msg_design_result_t *r = &world.result;
-    uint8_t cs = shipyard_cur_section();
-    int x0 = 4, y, mid;
-    uint8_t row, i;
+    uint8_t i, s = shipyard.sec;
     char buf[44];
     char *p;
     const frame_t *f = game_frame(shipyard.design.frame);
@@ -1964,178 +2479,61 @@ void render_shipyard(uint32_t now)
         p += 4;
     }
     p = fmt_u32(p, world.credits);
-    memcpy(p, " credits", 8);
-    p[8] = '\0';
+    memcpy(p, " cr", 4);
     text(buf, 316 - (int)gfx_GetStringWidth(buf), 3,
          world.have_result && r->charge > 0 && (uint32_t)r->charge > world.credits
              ? C_RED : C_GREEN);
     gfx_SetColor(C_DKCYAN);
     gfx_HorizLine(0, 13, 320);
 
-    /* schematic, nose up */
-    y = 28;
-    sy_box(SEC_FORE, x0 + 42, y, cs == SEC_FORE);
-    y += sy_box_h(SEC_FORE) + 12;
-    mid = y;
-    sy_box(SEC_PORT, x0, mid, cs == SEC_PORT);
-    sy_box(SEC_DORSAL, x0 + 42, mid, cs == SEC_DORSAL);
-    sy_box(SEC_VENTRAL, x0 + 42, mid + sy_box_h(SEC_DORSAL) + 11, cs == SEC_VENTRAL);
-    sy_box(SEC_STBD, x0 + 84, mid, cs == SEC_STBD);
-    y = mid + sy_box_h(SEC_DORSAL) + 11 + sy_box_h(SEC_VENTRAL) + 12;
-    if (mid + sy_box_h(SEC_PORT) + 12 > y) y = mid + sy_box_h(SEC_PORT) + 12;
-    sy_box(SEC_AFT, x0 + 42, y, cs == SEC_AFT);
+    sy_schematic();
 
-    /* stats from the server, flowed into lines under the schematic */
-    if (world.have_result)
-        sy_stats(r);
-
-    /* list */
-    gfx_SetColor(C_PANEL);
-    gfx_FillRectangle(SY_LIST_X - 4, SY_LIST_Y - 2, 320 - SY_LIST_X + 4, SY_VISIBLE * SY_ROW_H + 4);
-    for (i = 0; i < SY_VISIBLE; i++) {
-        row = (uint8_t)(shipyard.top + i);
-        if (row >= shipyard.nrows)
-            break;
-        y = SY_LIST_Y + i * SY_ROW_H;
-        if (row == shipyard.row) {
-            gfx_SetColor(C_DKBLUE);
-            gfx_FillRectangle(SY_LIST_X - 3, y - 2, 320 - SY_LIST_X + 2, SY_ROW_H);
-            gfx_SetColor(C_CYAN);
-            gfx_Rectangle(SY_LIST_X - 3, y - 2, 320 - SY_LIST_X + 2, SY_ROW_H);
-        }
-        if (row == SY_ROW_TEMPLATE) {
-            text("Design", SY_LIST_X, y, C_GREY);
-            text(shipyard.tpl == 0xFF ? "(custom)" : world.templates[shipyard.tpl].name,
-                 SY_LIST_X + SY_VAL_X, y, C_YELLOW);
-        } else if (row == SY_ROW_FRAME) {
-            text("Hull", SY_LIST_X, y, C_GREY);
-            text(f ? f->name : "?", SY_LIST_X + SY_VAL_X, y, C_YELLOW);
-        } else {
-            uint8_t s = shipyard.row_sec[row], k = shipyard.row_slot[row];
-            uint8_t pid = shipyard.design.slot[s][k];
-            p = buf;
-            strcpy(p, section_short[s]);
-            p += strlen(p);
-            *p++ = ' ';
-            p = fmt_uint(p, k + 1u, 1);
-            *p = '\0';
-            text(buf, SY_LIST_X, y, k == 0 ? C_CYAN : C_DKCYAN);
-            text(part_name(pid), SY_LIST_X + SY_VAL_X, y, pid ? C_WHITE : C_DIM);
-        }
-        if (row == shipyard.row && !sy_long_value(row)) {
-            text("<", 312 - 16, y, (now & 256) ? C_CYAN : C_DKCYAN);
-            text(">", 312 - 6, y, (now & 256) ? C_CYAN : C_DKCYAN);
-        }
-    }
-    if (shipyard.top > 0)
-        text("^", 312, SY_LIST_Y - 2, C_GREY);
-    if (shipyard.top + SY_VISIBLE < shipyard.nrows)
-        text("v", 312, SY_LIST_Y + SY_VISIBLE * SY_ROW_H - 8, C_GREY);
-
-    /* details of the selected row (right column, 23 columns wide) */
-    y = SY_LIST_Y + SY_VISIBLE * SY_ROW_H + 6;
-    if (shipyard.row == SY_ROW_TEMPLATE && shipyard.tpl != 0xFF) {
-        text_wrap(world.templates[shipyard.tpl].blurb, SY_LIST_X - 2, y, 23, C_GREY, 2);
-    } else if (shipyard.row == SY_ROW_FRAME && f) {
+    gfx_SetColor(C_PANEL);                   /* (no stars behind the text) */
+    gfx_FillRectangle(SY_LIST_X - 4, SY_LIST_Y - 2, 320 - SY_LIST_X + 4,
+                      SY_KEYS_Y - SY_LIST_Y);
+    if (shipyard.picking) {
+        sy_picker(now);
+    } else {
+        sy_row(SY_ROW_TEMPLATE, SY_LIST_Y, "Design",
+               shipyard.tpl == 0xFF ? "(custom)" : world.templates[shipyard.tpl].name,
+               C_YELLOW, now);
+        sy_row(SY_ROW_FRAME, SY_LIST_Y + SY_ROW_H, "Hull", f ? f->name : "?", C_YELLOW, now);
+        /* the section: its name and armor (from the last DESIGN_RESULT) */
         p = buf;
-        memcpy(p, "Section strength ", 17);
-        p = fmt_uint(p + 17, f->structure, 1);
-        *p = '\0';
-        text(buf, SY_LIST_X - 2, y, C_GREY);
-        memcpy(buf, "Core strength ", 14);
-        p = fmt_uint(buf + 14, f->keel, 1);
-        *p = '\0';
-        text(buf, SY_LIST_X - 2, y + 10, C_GREY);
-        memcpy(buf, "Cost ", 5);
-        p = fmt_u32(buf + 5, f->cost);
-        memcpy(p, " credits", 8);
-        p[8] = '\0';
-        text(buf, SY_LIST_X - 2, y + 20, C_DIM);
-    } else if (shipyard.row >= SY_ROW_SLOTS) {
-        uint8_t sec = shipyard.row_sec[shipyard.row];
-        const part_t *pt = game_part(shipyard.design.slot[sec][shipyard.row_slot[shipyard.row]]);
-        /* the section first: its name and armor from the last DESIGN_RESULT */
-        p = buf;
-        strcpy(p, section_names[sec]);
+        strcpy(p, section_names[s]);
         p += strlen(p);
         if (world.have_result) {
             memcpy(p, " armor ", 7);
-            p = fmt_uint(p + 7, world.result.armor[sec], 1);
-        } else {
-            memcpy(p, " section", 8);
-            p += 8;
+            p = fmt_uint(p + 7, r->armor[s], 1);
         }
         *p = '\0';
-        text(buf, SY_LIST_X - 2, y, C_DKCYAN);
-        y += 10;
-        if (pt) {
-            y += 10 * text_wrap(pt->blurb, SY_LIST_X - 2, y, 23, C_GREY, 2);
-            p = buf;
-            memcpy(p, "Cost ", 5);
-            p = fmt_u32(p + 5, pt->cost);
-            *p++ = ',';
-            *p++ = ' ';
-            p = fmt_uint(p, pt->mass, 1);
-            *p++ = 't';
-            if (pt->power) {
-                *p++ = ',';
-                *p++ = ' ';
-                *p++ = pt->power < 0 ? '-' : '+';
-                p = fmt_tenths(p, (uint32_t)(pt->power < 0 ? -pt->power : pt->power));
-                memcpy(p, "PU/s", 4);
-                p += 4;
-            }
-            *p = '\0';
-            text(buf, SY_LIST_X - 2, y, C_DIM);
-        } else {
-            text("Empty slot", SY_LIST_X - 2, y, C_DIM);
+        text(buf, SY_LIST_X, SY_SEC_Y, C_CYAN);
+        text("+/-", 316 - (int)gfx_GetStringWidth("+/-"), SY_SEC_Y, C_DKCYAN);
+        for (i = 0; i < shipyard.design.n[s]; i++) {
+            uint8_t pid = shipyard.design.slot[s][i];
+            memcpy(buf, "Slot ", 5);
+            *fmt_uint(buf + 5, i + 1u, 1) = '\0';
+            sy_row((uint8_t)(SY_ROW_SLOTS + i), SY_SLOT_Y + i * SY_ROW_H, buf, part_name(pid),
+                   pid ? C_WHITE : C_DIM, now);
         }
+        sy_details(f);
     }
 
-    /* server verdict + keys */
-    if (shipyard.picking)
-        sy_picker(now);
+    /* stats from the server, the slot being added, the server's answer */
+    if (world.have_result)
+        sy_stats(r);
+    sy_yard();
     if (shipyard.launching)
-        text_center("Commissioning...", 221, (now & 256) ? C_GREEN : C_DKGREEN);
+        text("Commissioning...", SY_LIST_X, SY_NOTE_Y, (now & 256) ? C_GREEN : C_DKGREEN);
     else if (world.sys_note[0] && (uint32_t)(now - world.sys_note_ms) < SYS_NOTE_MS)
-        text_center(world.sys_note, 221, C_ORANGE);   /* the hardpoint order's answer */
-    else if (world.have_result) {
-        size_t n = strlen(r->text);
-        if (n > 39) n = 39;
-        memcpy(buf, r->text, n);
-        buf[n] = '\0';
-        text_center(buf, 221, r->ok ? C_GREEN : C_RED);
-    }
-    text(shipyard.refit ? "ALPHA add slot  ENTER refit  CLEAR back"
-                        : "arrows edit  DEL clear  ENTER launch", 4, 231, C_DIM);
+        text_wrap(world.sys_note, SY_LIST_X, SY_NOTE_Y, SY_COLS, C_ORANGE, 3);
+    else if (world.have_result)
+        text_wrap(r->text, SY_LIST_X, SY_NOTE_Y, SY_COLS, r->ok ? C_GREEN : C_RED, 3);
+
+    text("+/- section  < > part  DEL empty", 4, SY_KEYS_Y, C_DIM);
+    text(shipyard.refit ? "ENTER refit  ALPHA add slot  CLEAR back" : "ENTER launch  CLEAR quit",
+         4, SY_KEYS_Y + 10, C_DIM);
     frame_end();
-}
-
-/* ALPHA in the shipyard: which section gets a new slot, from the ship's
- * SYSTEMS (room per section, kits and plates in the hold). */
-static void sy_picker(uint32_t now)
-{
-    const msg_systems_t *sy = &world.systems;
-    uint8_t s;
-    int y = SY_LIST_Y + 24;
-
-    gfx_SetColor(C_PANEL);
-    gfx_FillRectangle(SY_LIST_X - 4, SY_LIST_Y - 2, 320 - SY_LIST_X + 4, SY_VISIBLE * SY_ROW_H + 4);
-    gfx_SetColor(C_CYAN);
-    gfx_Rectangle(SY_LIST_X - 4, SY_LIST_Y - 2, 320 - SY_LIST_X + 4, SY_VISIBLE * SY_ROW_H + 4);
-    text("Add a slot to:", SY_LIST_X, SY_LIST_Y + 2, C_CYAN);
-    for (s = 0; s < NSECT; s++, y += SY_ROW_H) {
-        bool room = world.have_systems && (sy->slot_mask >> s) & 1;
-        if (s == shipyard.pick) {
-            gfx_SetColor(C_DKBLUE);
-            gfx_FillRectangle(SY_LIST_X - 3, y - 2, 320 - SY_LIST_X + 2, SY_ROW_H);
-            text(">", SY_LIST_X, y, (now & 256) ? C_CYAN : C_DKCYAN);
-        }
-        text(section_names[s], SY_LIST_X + 10, y, room ? C_WHITE : C_DIM);
-        text(!world.have_systems ? "..." : room ? "+1 slot" : "full", SY_LIST_X + 100, y,
-             room ? C_GREEN : C_DIM);
-    }
-    text("ENTER fit  CLEAR cancel", SY_LIST_X, y + 6, C_DIM);
 }
 
 /* ---- [graph] map: sector chart + sensors, galaxy grid --------------- */
@@ -2148,7 +2546,8 @@ static void sy_picker(uint32_t now)
 #define CH_CY   (CH_Y0 + CH_H / 2)
 #define CH_R    96            /* px from the centre to the chart edge */
 #define PANEL_X 206
-#define LIST_ROWS 9
+#define LIST_ROWS 8
+#define PANEL_COLS 14          /* text columns in the panel */
 #define LS_PER_KM (1.0f / 299792.458f)
 
 /* chart radius (light-seconds) per zoom step, closest first */
@@ -2441,9 +2840,9 @@ static void panel_frame(void)
 
 static void key_hints(const char *const *lines, uint8_t n, int y)
 {
-    uint8_t i;
+    uint8_t i, step = n > 7 ? 9 : 10;        /* (eight still end above the footer) */
     for (i = 0; i < n; i++)
-        text(lines[i], PANEL_X, y + i * 10, C_GREY);
+        text(lines[i], PANEL_X, y + i * step, C_GREY);
 }
 
 static void map_footer(void)
@@ -2485,8 +2884,8 @@ static const char *contact_label(uint8_t kind)
 /* Tactical: the ships on sensors, nearest first. */
 static void render_tactical_panel(const map_view_t *mv)
 {
-    static const char *const keys[7] = {
-        "ENTER intercept", "XT0n engage", "ALPHA lock", "<-/-> celestial", "+/- zoom",
+    static const char *const keys[8] = {
+        "ENTER chase", "XT0n engage", "MATH scan", "ALPHA cloak", "<-/-> pages", "+/- zoom",
         "DEL no course", "GRAPH back",
     };
     static uint8_t idx[MAX_CONTACTS];
@@ -2515,8 +2914,21 @@ static void render_tactical_panel(const map_view_t *mv)
         if (locked)
             *p++ = '>';
         strcpy(p, contact_label(c[2]));
-        text(buf, PANEL_X, y, contact_color(c[2]));
-        p = fmt_range(buf, proto_u32(c + 6));
+        text(buf, PANEL_X, y, world.hint.ship && contact_id(c) == world.hint.ship
+                                  ? world.hint.color : contact_color(c[2]));
+        p = buf;
+        if (c[11] == READ_ERR) {
+            p = fmt_hull(p, READ_ERR);
+        } else if (proto_u32(c + 6) < 10000000u) {
+            p = fmt_range(p, proto_u32(c + 6));
+        } else {                             /* from 10,000 km: "1.26ls", beside "Neutral" */
+            unsigned cls = (unsigned)(proto_u32(c + 6) / (LIGHT_SPEED / 100u));
+            p = fmt_uint(p, cls / 100u, 1);
+            *p++ = '.';
+            p = fmt_uint(p, cls % 100u, 2);
+            *p++ = 'l';
+            *p++ = 's';
+        }
         *p = '\0';
         text(buf, 316 - (int)gfx_GetStringWidth(buf), y, is_sel ? C_WHITE : C_GREY);
     }
@@ -2525,34 +2937,35 @@ static void render_tactical_panel(const map_view_t *mv)
     if (sel) {
         p = buf;
         memcpy(p, "Hull ", 5);
-        p = fmt_uint(p + 5, sel[11], 1);
-        *p++ = '%';
+        p = fmt_hull(p + 5, sel[11]);
         if (contact_id(sel) == world.st.target_id) {
-            memcpy(p, " LOCKED", 7);
-            p += 7;
+            memcpy(p, " LOCK", 5);       /* (14 columns: PANEL_COLS) */
+            p += 5;
         }
         *p = '\0';
-        text(buf, PANEL_X, 122, C_YELLOW);
+        text(buf, PANEL_X, 112, C_YELLOW);
     }
-    text("Sensors: ships", PANEL_X, 134, C_CYAN);
-    text("ally enemy neutral", PANEL_X, 144, C_DIM);
-    key_hints(keys, 7, 156);
+    text("Sensors: ships", PANEL_X, 124, C_CYAN);
+    key_hints(keys, 8, 144);
 }
 
 static void render_chart(const map_view_t *mv, uint32_t now)
 {
-    static const char *const keys[7] = {
+    static const char *const keys[8] = {
         "ENTER course", "+/- zoom", "2nd scan", "MODE galaxy", "DEL no course",
-        "GRAPH back", "<-/-> tactical",
+        "GRAPH back", "<-/-> pages", "ALPHA QI jump",
     };
     const msg_status_t *st = &world.st;
     /* the patrol's body, when it is in this sector */
     uint8_t pb = st->patrol_body != PATROL_NONE && st->patrol_sx == world.sx &&
                  st->patrol_sy == world.sy ? st->patrol_body : PATROL_NONE;
+    /* where the planet mission leads */
+    uint8_t mb = world.hint.text[0] && world.hint.color == C_CYAN && world.hint.sx == world.sx &&
+                 world.hint.sy == world.sy ? world.hint.body : PATROL_NONE;
     char buf[32];
     char *p;
     float scale = cache.chart.scale;
-    uint8_t i, top, lv;
+    uint8_t i, top, lv, room;
     int y;
 
     /* header */
@@ -2600,18 +3013,21 @@ static void render_chart(const map_view_t *mv, uint32_t now)
             gfx_SetColor(C_DKBLUE);
             gfx_FillRectangle(PANEL_X - 1, y - 1, 320 - PANEL_X - 1, 10);
         }
-        game_body_name(buf, b, true);
-        text(buf, PANEL_X, y, sel ? C_WHITE : b == pb ? C_YELLOW : C_GREY);
         p = fmt_ls_short(buf, body_dist(b));
         *p = '\0';
         text(buf, 316 - (int)gfx_GetStringWidth(buf), y, sel ? C_WHITE : C_GREY);
+        room = (uint8_t)(PANEL_COLS - 1 - (p - buf));
+        game_body_name(buf, b, true);
+        if (strlen(buf) > room)              /* (a long name: as much as fits) */
+            buf[room] = '\0';
+        text(buf, PANEL_X, y, sel ? C_WHITE : b == mb ? C_CYAN : b == pb ? C_YELLOW : C_GREY);
     }
     if (!world.nbodies)
         text("Deep space", PANEL_X, 28, C_DIM);
     if (mv->sel < world.nbodies) {
         p = fmt_ls_long(buf, body_dist(mv->sel));
         *p = '\0';
-        text(buf, PANEL_X, 122, C_YELLOW);
+        text(buf, PANEL_X, 112, C_YELLOW);
     }
 
     /* sensors */
@@ -2619,8 +3035,8 @@ static void render_chart(const map_view_t *mv, uint32_t now)
     for (i = 0; i < world.power.n; i++)
         if (world.power.sys[i].system == SYS_SENSORS)
             lv = world.power.sys[i].level;
-    text("Sensors", PANEL_X, 134, C_CYAN);
-    bar(PANEL_X + 60, 134, 48, (uint8_t)(lv * 10u), C_CYAN);
+    text("Sensors", PANEL_X, 124, C_CYAN);
+    bar(PANEL_X + 60, 124, 48, (uint8_t)(lv * 10u), C_CYAN);
     if (st->patrol_body != PATROL_NONE) {
         /* the patrol: "Vex 0/2 Mars" (destroyed of how many, where), or its
          * sector when elsewhere; yellow, as the orders and the list entry */
@@ -2636,10 +3052,13 @@ static void render_chart(const map_view_t *mv, uint32_t now)
             *p++ = ',';
             p = fmt_uint(p, st->patrol_sy, 1);
             *p = '\0';
-        }
-        text(buf, PANEL_X, 144, C_YELLOW);
+        }                                    /* (a long one: "0/2 128,129") */
+        p = strlen(buf) > PANEL_COLS ? buf + 4 : buf;
+        if (strlen(p) > PANEL_COLS)
+            p[PANEL_COLS] = '\0';
+        text(p, PANEL_X, 134, C_YELLOW);
     }
-    key_hints(keys, 7, 156);
+    key_hints(keys, game_fitted(PART_QI_DRIVE) ? 8 : 7, 146);
     map_footer();
 }
 
@@ -2650,8 +3069,9 @@ static void render_chart(const map_view_t *mv, uint32_t now)
 
 static void render_galaxy(const map_view_t *mv, uint32_t now)
 {
-    static const char *const keys[5] = {
+    static const char *const keys[6] = {
         "ENTER course", "arrows move", "2nd scan", "MODE chart", "GRAPH back",
+        "ALPHA QI jump",
     };
     char buf[24];
     char *p;
@@ -2707,11 +3127,11 @@ static void render_galaxy(const map_view_t *mv, uint32_t now)
     text(buf, PANEL_X, 16, C_WHITE);
     c = game_scan(mv->gx, mv->gy);
     if (!c || !(c->flags & SCAN_KNOWN)) {
-        text("No scan data", PANEL_X, 30, C_DIM);
+        text("Not charted", PANEL_X, 30, C_DIM);
     } else {
         p = buf;
         memcpy(p, "Vex      ", 9);
-        p = fmt_uint(p + 9, c->hostiles, 1);
+        p = c->hostiles == READ_ERR ? fmt_hull(p + 9, READ_ERR) : fmt_uint(p + 9, c->hostiles, 1);
         *p = '\0';
         text(buf, PANEL_X, 30, c->hostiles ? C_RED : C_GREY);
         p = buf;
@@ -2737,7 +3157,10 @@ static void render_galaxy(const map_view_t *mv, uint32_t now)
         p[8] = '\0';
         text(buf, PANEL_X, 70, C_GREY);
     }
-    key_hints(keys, 5, 162);
+    if (game_fitted(PART_QI_DRIVE))
+        key_hints(keys, 6, 152);
+    else
+        key_hints(keys, 5, 162);
     map_footer();
 }
 
@@ -2791,6 +3214,24 @@ void render_power(uint8_t sel, uint32_t now)
     memcpy(p, " PU/s", 5);
     p[5] = '\0';
     text(buf, 4, 31, pw->demand > pw->gen ? C_RED : C_GREY);
+
+    if (pw->gas != GAS_NA) {                 /* reactor gas, hold included */
+        p = buf;
+        memcpy(p, "Gas ", 4);
+        p = fmt_uint(p + 4, pw->gas, 1);
+        memcpy(p, " kg", 4);
+        p += 3;
+        if (pw->gas_min != GAS_NA) {
+            *p++ = ' ';
+            *p++ = ' ';
+            p = fmt_uint(p, pw->gas_min / 60u, 1);
+            *p++ = 'h';
+            p = fmt_uint(p, pw->gas_min % 60u, 2);
+            *p = '\0';
+        }
+        text(buf, 316 - (int)gfx_GetStringWidth(buf), 31,
+             !pw->gas ? C_RED : pw->gas <= 25 ? C_ORANGE : C_GREY);
+    }
 
     text("Energy", 4, 42, C_GREY);
     bar(84, 42, 120, pw->cap_max ? (uint8_t)((uint32_t)pw->cap * 100u / pw->cap_max) : 0,
@@ -2862,7 +3303,7 @@ void render_power(uint8_t sel, uint32_t now)
 
 /* Draw a '|'-separated line: cell 0 at x, the rest at the panel's columns
  * (x / 2; 0 right-aligned at the edge). */
-static void panel_cells(const msg_panel_t *pn, const char *s, int x, int y, uint8_t col)
+static void panel_cells(const msg_ui_t *pn, const char *s, int x, int y, uint8_t col)
 {
     char buf[PANEL_CELL_MAX + 1];
     uint8_t k = 0, n;
@@ -2906,17 +3347,16 @@ static void panel_lines(const char *s, int y, uint8_t col)
 
 void render_panel(uint8_t sel, const char *typing, uint32_t now)
 {
-    const msg_panel_t *pn = &world.panel;
+    const msg_ui_t *pn = &world.ui;
     char buf[24];
     uint8_t i, top;
     int x, y;
 
     frame_begin();
     if (!world.have_panel) {
-        text("STATION", 4, 3, C_CYAN);
         gfx_SetColor(C_DKCYAN);
         gfx_HorizLine(0, 13, 320);
-        text_center("Contacting the station...", 100, C_GREY);
+        text_center("One moment...", 100, C_GREY);
         frame_end();
         return;
     }
@@ -2944,7 +3384,9 @@ void render_panel(uint8_t sel, const char *typing, uint32_t now)
     if (sel >= pn->first && sel < pn->first + pn->nrows) {
         uint8_t at = (uint8_t)(sel - pn->first);
         top = at > PN_ROWS / 2 ? (uint8_t)(at - PN_ROWS / 2) : 0;
-        if (pn->nrows > PN_ROWS && top > pn->nrows - PN_ROWS)
+        if (pn->nrows <= PN_ROWS)
+            top = 0;                         /* (all of them fit) */
+        else if (top > pn->nrows - PN_ROWS)
             top = (uint8_t)(pn->nrows - PN_ROWS);
     }
     for (i = top; i < pn->nrows && i < top + PN_ROWS; i++) {
@@ -2967,7 +3409,7 @@ void render_panel(uint8_t sel, const char *typing, uint32_t now)
     if (pn->first + top + PN_ROWS < pn->total)
         text("v", 160, PN_Y + PN_ROWS * PN_H - 3, C_DIM);
 
-    y = PN_Y + PN_ROWS * PN_H + 3;
+    y = PN_Y + PN_ROWS * PN_H + 7;           /* (clear of the "v") */
     panel_lines(pn->detail, y, C_GREY);
     if (typing) {
         size_t n = strlen(typing);
@@ -2982,8 +3424,8 @@ void render_panel(uint8_t sel, const char *typing, uint32_t now)
         panel_lines("[enter] done  [clear] cancel|[alpha] ABC / abc / 123", 214, C_DIM);
     } else {
         if (pn->note[0])
-            text_center(pn->note[0] == '!' ? pn->note + 1 : pn->note, y + 23,
-                        pn->note[0] == '!' ? C_ORANGE : C_GREEN);
+            text_center_wrap(pn->note[0] == '!' ? pn->note + 1 : pn->note, y + 22,
+                             pn->note[0] == '!' ? C_ORANGE : C_GREEN, 2);
         panel_lines(pn->keys, 214, C_DIM);
     }
     frame_end();
@@ -2995,8 +3437,9 @@ void render_panel(uint8_t sel, const char *typing, uint32_t now)
 #define SYS_ROW_Y      58
 #define SYS_ROW_H      12
 
-static const char *const alloy_names[ALLOY_COUNT] = {"Steel", "Titanium", "Durasteel"};
-static const uint8_t alloy_colors[ALLOY_COUNT] = {C_GREY, C_CYAN, C_PURPLE};
+static const char *const alloy_names[ALLOY_COUNT] = {"Steel", "Titanium", "Durasteel", "Electrum"};
+static const char *const alloy_short[ALLOY_COUNT] = {"Steel", "Ti", "Dura", "Elec"};   /* the plates line: 40 columns */
+static const uint8_t alloy_colors[ALLOY_COUNT] = {C_GREY, C_CYAN, C_PURPLE, C_YELLOW};
 
 /* "Fore Pulse laser" or "Hull": what a (section, slot) row is. */
 static char *sys_what(char *p, uint8_t section, uint8_t part)
@@ -3020,23 +3463,10 @@ static char *sys_what(char *p, uint8_t section, uint8_t part)
     return p + n;
 }
 
-static char *fmt_secs(char *p, uint16_t s)
-{
-    if (s >= 120u) {
-        p = fmt_u32(p, (s + 30u) / 60u);
-        memcpy(p, " min", 4);
-        return p + 4;
-    }
-    p = fmt_u32(p, s);
-    *p++ = ' ';
-    *p++ = 's';
-    return p;
-}
-
 void render_systems(uint8_t sel, uint8_t alloy, uint32_t now)
 {
     const msg_systems_t *sy = &world.systems;
-    char buf[64];          /* the plates line: up to 51 chars */
+    char buf[64];          /* the plates line: up to 43 with its NUL */
     char *p;
     uint8_t i, n, first;
     int y;
@@ -3051,24 +3481,20 @@ void render_systems(uint8_t sel, uint8_t alloy, uint32_t now)
         return;
     }
     if (sy->flags & (SYS_F_DOCKED | SYS_F_STATION)) {
-        const char *s = sy->flags & SYS_F_DOCKED ? "Docked: builds 4x" : "Near a station: builds 4x";
+        const char *s = sy->flags & SYS_F_DOCKED ? "Docked: builds 4x" : "Station: builds 4x";
         text(s, 316 - (int)gfx_GetStringWidth(s), 3, C_GREEN);
     }
 
     /* the plates in the hold */
     p = buf;
-    memcpy(p, "Plates ", 7);
-    p += 7;
     for (i = 0; i < ALLOY_COUNT; i++) {
-        size_t k = strlen(alloy_names[i]);
-        memcpy(p, alloy_names[i], k);
+        size_t k = strlen(alloy_short[i]);
+        memcpy(p, alloy_short[i], k);
         p += k;
         *p++ = ' ';
         p = fmt_u32(p, sy->plates[i]);
-        if (i + 1 < ALLOY_COUNT) {
+        if (i + 1 < ALLOY_COUNT)
             *p++ = ' ';
-            *p++ = ' ';
-        }
     }
     *p = '\0';
     text(buf, 4, 19, C_GREY);
@@ -3083,16 +3509,8 @@ void render_systems(uint8_t sel, uint8_t alloy, uint32_t now)
         for (i = 0; i < sy->count; i++)
             if (sy->rows[i].section == sy->job_section && sy->rows[i].slot == sy->job_slot)
                 part = sy->rows[i].part;
-        if (sy->job == SYS_JOB_HARDPOINT) {
-            const char *s = sy->job_section < NSECT ? section_short[sy->job_section] : "?";
-            size_t k = strlen(s);
-            memcpy(p, "Fitting ", 8);
-            memcpy(p + 8, s, k);
-            p += 8 + k;
-            memcpy(p, " slot", 5);
-            p += 5;
-        } else {
-            static const char *const verbs[] = {"Repairing ", "Rebuilding ", "Upgrading "};
+        {
+            static const char *const verbs[] = {"Repair ", "Rebuild ", "Upgrade "};
             const char *v = verbs[sy->job == SYS_JOB_UPGRADE ? 2 : sy->job == SYS_JOB_BUILD];
             size_t k = strlen(v);
             memcpy(p, v, k);
@@ -3163,25 +3581,24 @@ void render_systems(uint8_t sel, uint8_t alloy, uint32_t now)
             p += 18;
         } else {
             size_t k = strlen(alloy_names[alloy]);
-            *p++ = '<';
             memcpy(p, alloy_names[alloy], k);
             p += k;
-            memcpy(p, "> ", 2);
+            memcpy(p, ": ", 2);
             p = fmt_u32(p + 2, plates);
             memcpy(p, " plates (have ", 14);
             p = fmt_u32(p + 14, sy->plates[alloy]);
-            memcpy(p, "), ", 3);
-            p = fmt_secs(p + 3, build_s);
+            memcpy(p, ") ", 2);
+            p = fmt_secs(p + 2, build_s);
         }
     }
     *p = '\0';
     text(buf, 4, y, C_GREY);
     if (world.sys_note[0] && (uint32_t)(now - world.sys_note_ms) < SYS_NOTE_MS)
-        text_center(world.sys_note, y + 11, C_ORANGE);
+        text_center_wrap(world.sys_note, y + 9, C_ORANGE, 2);
 
-    text("ENTER repair  2nd rebuild  DEL stop job", 4, 204, C_DIM);
-    text("+/- alloy   STAT part stats", 4, 214, C_DIM);
-    text("<> Cargo tab   WINDOW/CLEAR back", 4, 224, C_DIM);
+    text("ENTER repair  2nd rebuild  DEL stop job", 4, 211, C_DIM);
+    text("+/- alloy   STAT part stats", 4, 221, C_DIM);
+    text("<> Cargo tab   WINDOW/CLEAR back", 4, 231, C_DIM);
     frame_end();
 }
 
@@ -3286,12 +3703,13 @@ void render_part(uint8_t sel, uint32_t now)
             if (top) {
                 text("top level", PT_UP_X, y + 10, C_DIM);
             } else {
-                p = fmt_u32(buf, u->cost);
-                memcpy(p, " cr  ", 5);
-                p = fmt_secs(p + 5, u->seconds);
+                bool pts = u->cost & COST_POINTS;    /* (the server says if there are none) */
+                p = fmt_u32(buf, u->cost & ~COST_POINTS);
+                strcpy(p, pts ? " stealth  " : " cr  ");
+                p = fmt_secs(p + strlen(p), u->seconds);
                 *p = '\0';
                 text(buf, PT_UP_X, y + 10,
-                     docked && world.credits >= u->cost ? C_YELLOW : C_DIM);
+                     docked && (pts || world.credits >= u->cost) ? C_YELLOW : C_DIM);
             }
         }
     }
@@ -3320,8 +3738,8 @@ void render_part(uint8_t sel, uint32_t now)
     }
 
     if (pt->text[0])
-        text_center(pt->text, 194, pt->text[0] == 'U' || pt->text[0] == 'L' ||
-                                   pt->text[0] == 'Q' ? C_GREEN : C_ORANGE);
+        text_center_wrap(pt->text, 193, pt->text[0] == 'U' || pt->text[0] == 'L' ||
+                                        pt->text[0] == 'Q' ? C_GREEN : C_ORANGE, 2);
     if (pt->nups || pt->nmuns)
         text(pt->nmuns ? "UP/DOWN pick   ENTER upgrade / load"
                        : "UP/DOWN pick   ENTER upgrade", 4, 214, C_DIM);
@@ -3468,9 +3886,9 @@ void render_servers(const char servers[][SAVE_SERVER_MAX + 1], uint8_t n, uint8_
 
     frame_begin();
     draw_starfield(0xC0DEu, (int16_t)(t >> 3), 0, 240);
-    gfx_SetTextScale(2, 2);
+    text_scale(2);
     text_center("SERVERS", 12, C_CYAN);
-    gfx_SetTextScale(1, 1);
+    text_scale(1);
     text(n ? "Recent servers" : "No servers yet", 24, 40, C_GREY);
     for (i = 0; i <= n; i++) {
         int y = 54 + i * 20;
@@ -3507,9 +3925,9 @@ void render_connect(const char *host, const char *port, const char *name, uint8_
 
     frame_begin();
     draw_starfield(0xC0DEu, (int16_t)(t >> 3), 0, 240);
-    gfx_SetTextScale(2, 2);
+    text_scale(2);
     text_center("CONNECT", 12, C_CYAN);
-    gfx_SetTextScale(1, 1);
+    text_scale(1);
 
     field_box(38, "Server host or address", host, field == 0, t);
     field_box(74, "Port", port, field == 1, t);
@@ -3573,9 +3991,9 @@ void render_handshake(const char *host, uint16_t port, uint8_t step,
 
     frame_begin();
     draw_starfield(0xC0DEu, (int16_t)(t >> 2), 0, 240);
-    gfx_SetTextScale(2, 2);
+    text_scale(2);
     text_center("HAILING", 12, C_CYAN);
-    gfx_SetTextScale(1, 1);
+    text_scale(1);
 
     n = strlen(host);
     if (n > 30) n = 30;
@@ -3603,25 +4021,25 @@ void render_handshake(const char *host, uint16_t port, uint8_t step,
     frame_end();
 }
 
-void render_login(const char *url, const char *code, uint16_t secs_left, uint32_t t)
+void render_login(const char *url, const char *code, const char *name, uint16_t secs_left, uint32_t t)
 {
-    char buf[24];
+    char buf[9 + PROTO_NAME_MAX + 1];
     char *p;
     uint8_t rows;
 
     frame_begin();
     draw_starfield(0xC0DEu, (int16_t)(t >> 2), 0, 240);
-    gfx_SetTextScale(2, 2);
+    text_scale(2);
     text_center("SIGN IN", 12, C_CYAN);
-    gfx_SetTextScale(1, 1);
+    text_scale(1);
 
     text_center("On a phone or computer, open", 44, C_GREY);
     rows = text_center_wrap(url, 58, C_WHITE, 3);
     text_center("and enter this code:", 66 + rows * 10, C_GREY);
 
-    gfx_SetTextScale(3, 3);
+    text_scale(3);
     text_center(code, 96 + rows * 10, C_YELLOW);
-    gfx_SetTextScale(1, 1);
+    text_scale(1);
 
     p = buf;
     memcpy(p, "Expires in ", 11);
@@ -3630,7 +4048,12 @@ void render_login(const char *url, const char *code, uint16_t secs_left, uint32_
     p = fmt_uint(p, secs_left % 60u, 2);
     *p = '\0';
     text_center(buf, 150, C_GREY);
-    text_center((t & 512) ? "Waiting for approval..." : "Waiting for approval", 170, C_DIM);
+    text_center((t & 512) ? "Waiting for approval..." : "Waiting for approval", 163, C_DIM);
+    p = buf;
+    memcpy(p, "Callsign ", 9);           /* (PROTO_NAME_MAX = 16 more fit buf) */
+    strcpy(p + 9, name);
+    text_center(buf, 184, C_CYAN);
+    text_center("(a new one renames your pilot)", 195, C_DIM);
     text_center("CLEAR cancels", 220, C_DIM);
     frame_end();
 }
@@ -3640,9 +4063,9 @@ void render_notice(const char *title, const char *line1, const char *line2,
 {
     frame_begin();
     draw_starfield(0xDEADu, 0, 0, 240);
-    gfx_SetTextScale(2, 2);
+    text_scale(2);
     text_center(title, 60, C_ORANGE);
-    gfx_SetTextScale(1, 1);
+    text_scale(1);
     {
         uint8_t rows = 0;
         if (line1)

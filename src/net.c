@@ -184,6 +184,13 @@ bool net_open(const char *host, uint16_t port)
     return true;
 }
 
+static uint32_t pumped_ms;       /* when net_pump last ran */
+
+bool net_pump_due(uint32_t ms)
+{
+    return stack_running && lwip_now_ms() - pumped_ms >= ms;
+}
+
 uint16_t net_pump(void)
 {
     uint16_t total = 0;
@@ -234,6 +241,7 @@ uint16_t net_pump(void)
     probe_n[total ? PT_BUSY : PT_IDLE]++;
 #endif
 #undef PT_LAP
+    pumped_ms = lwip_now_ms();
     return total;
 }
 

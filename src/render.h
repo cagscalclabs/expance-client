@@ -38,7 +38,7 @@ void render_handshake(const char *host, uint16_t port, uint8_t step,
                       const char *detail, uint32_t t);
 
 /* LOGIN: open url on another device and enter code; secs_left counts down. */
-void render_login(const char *url, const char *code, uint16_t secs_left, uint32_t t);
+void render_login(const char *url, const char *code, const char *name, uint16_t secs_left, uint32_t t);
 
 /* In-flight view: the server's VIEW draw list + HUD from STATUS. */
 void render_play(uint32_t now);

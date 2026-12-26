@@ -19,19 +19,27 @@ typedef struct {
 /* The pool lives in a temporary RAM AppVar (SPRITE_APPVAR), not in .bss:
  * the toolchain's .bss/heap window is shared with lwIP's 24 KB heap. The OS
  * moves RAM variables when any is created, resized, deleted or archived
- * (EXPSAVE is archived mid-session). A draw batch may borrow the pool
- * only until draw_view returns. Mid-frame pumps only fill the RX ring. */
+ * (EXPSAVE is archived mid-session), and lwIP can do so whenever it is
+ * serviced. So a draw batch borrows the pool only between two pumps: a stale
+ * pointer would feed sprite_blit, which trusts its data, any bytes at all. */
 #define SLOT_END (SPRITE_SLOTS + 1)
 static uint8_t loaded_head = SLOT_END;
 static slot_t  slots[SPRITE_SLOTS];
 static bool    pool_ready;
-uint8_t        sprites_gen;
+uint8_t        sprites_changed[2][SPRITE_MASK];
+
+static void changed(uint8_t slot)
+{
+    uint8_t bit = (uint8_t)(1u << (slot & 7));
+    sprites_changed[0][slot >> 3] |= bit;
+    sprites_changed[1][slot >> 3] |= bit;
+}
 
 void sprites_reset(void)
 {
     loaded_head = SLOT_END;
     memset(slots, 0, sizeof slots);
-    sprites_gen++;
+    memset(sprites_changed, 0xFF, sizeof sprites_changed);
 }
 
 bool sprites_open(void)
@@ -130,7 +138,6 @@ void sprites_receive(const msg_sprite_t *m)
     uint8_t h, *link;
     slot_t *s = &slots[m->slot];
 
-    sprites_gen++;
     if (!pool_ready)
         return;
     h = ti_Open(SPRITE_APPVAR, "r+");
@@ -147,10 +154,12 @@ void sprites_receive(const msg_sprite_t *m)
         if (o == s || (o->base < hi && lo < (uint16_t)(o->base + o->len))) {
             *link = o->next;
             o->next = 0;
+            changed((uint8_t)(o - slots));
         } else {
             link = &o->next;
         }
     }
+    changed(m->slot);
     s->base = m->base;
     s->len = m->len;
     s->w = m->w;

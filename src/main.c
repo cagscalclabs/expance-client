@@ -11,9 +11,8 @@
  *   POPUP: a server NOTICE over any in-session screen, until ENTER.
  *
  * SERVERS lists the last five servers connected to (EXPSAVE, save.c) and
- * "New server"; CONNECT edits host, port and callsign. Test builds
- * (make TEST_BUILD=1, the default for now) prefill a new server with the
- * emulator's host address; release builds (TEST_BUILD=0) prefill nothing.
+ * "New server"; CONNECT edits host, port and callsign. A new server starts
+ * out as the public one (EXPANCE_HOST, EXPANCE_PORT: see the makefile).
  *
  * The server renders, so there is no offline mode: the client draws the
  * VIEW draw lists it receives plus its own HUD.
@@ -49,22 +48,21 @@
 #include "sprites.h"
 #include "util.h"
 
-/* Test builds only: what "New server" starts with. */
-#ifdef EXPANCE_TEST_BUILD
-#ifndef EXPANCE_TEST_HOST
-#define EXPANCE_TEST_HOST "10.0.2.2"
+/* What "New server" starts with (the makefile sets both). */
+#ifndef EXPANCE_HOST
+#define EXPANCE_HOST "expance.apps.cagscalclabs.net"
 #endif
-#ifndef EXPANCE_TEST_PORT
-#define EXPANCE_TEST_PORT 7470
+#ifndef EXPANCE_PORT
+#define EXPANCE_PORT 20002
 #endif
-#endif
+_Static_assert(sizeof EXPANCE_HOST <= SAVE_HOST_MAX + 1, "EXPANCE_HOST fits the host field");
 
 #define KEEPALIVE_MS      1800u  /* INPUT at least every 2 s */
 #define PING_MS           5000u
 #define SERVER_SILENCE_MS 10000u
 #define WELCOME_TIMEOUT_MS 10000u
 #define LOGIN_GRACE_MS    15000u /* after the code expires, if no REJECT came */
-#define FRAMES_PER_LOOP   16
+#define FRAMES_PER_LOOP   48
 
 typedef enum {
     ST_TITLE,
@@ -81,6 +79,7 @@ typedef enum {
     ST_NOTICE,
     ST_POPUP,
     ST_CHAT,
+    ST_CONSOLE,
     ST_QUIT,
 } app_state_t;
 
@@ -176,15 +175,10 @@ static void end_session(bool say_bye)
 
 static void form_new_server(void)
 {
-#ifdef EXPANCE_TEST_BUILD
     char *p;
-    strcpy(host_field, EXPANCE_TEST_HOST);
-    p = fmt_uint(port_field, EXPANCE_TEST_PORT, 1);
+    strcpy(host_field, EXPANCE_HOST);
+    p = fmt_uint(port_field, EXPANCE_PORT, 1);
     *p = '\0';
-#else
-    host_field[0] = '\0';
-    port_field[0] = '\0';
-#endif
 }
 
 static void go_servers(void)
@@ -279,10 +273,10 @@ static void update_connect(uint32_t now)
         uint8_t *m = &form_mode[form_field];
         if (form_field == 1)
             *m = TEXT_DIGITS;           /* a port is digits only */
-        else if (*m == TEXT_DIGITS)
-            *m = form_field == 0 ? TEXT_LOWER : TEXT_UPPER;
-        else
-            *m = TEXT_DIGITS;
+        else if (form_field == 0)       /* host: lower ↔ digits */
+            *m = (*m == TEXT_DIGITS) ? TEXT_LOWER : TEXT_DIGITS;
+        else                            /* callsign: ABC → abc → 123 → ABC */
+            *m = (*m == TEXT_UPPER) ? TEXT_LOWER : (*m == TEXT_LOWER) ? TEXT_DIGITS : TEXT_UPPER;
     } else if (input_repeat(1, kb_Del)) {
         if (len)
             field[len - 1] = '\0';
@@ -378,12 +372,24 @@ static void dec_open(uint8_t type)
 #define DEC_CLOSE() do { } while (0)
 #endif
 
+/* lwIP hands over about one packet each time it is serviced, however many
+ * wait. A quick frame comes back for the next soon enough; at 8 frames a
+ * second they queue up faster than they are taken, and everything shown is
+ * a second or two old. So a pass that comes late takes what there is, for
+ * up to DRAIN_MS (a pump costs 10-15 ms, also for nothing). */
+#define LATE_MS  45u
+#define DRAIN_MS 60u
+static uint16_t pumped;              /* bytes the last pump brought */
+
 static bool process_frames(uint32_t now)
 {
-    uint8_t type, n, refill = 0;
+    static uint32_t last_pass;
+    bool late = (uint32_t)(now - last_pass) >= LATE_MS;
+    uint8_t type, n;
     const uint8_t *payload;
     uint16_t len;
 
+    last_pass = now;
     for (n = 0; n < FRAMES_PER_LOOP; n++) {
         net_frame_result_t fr;
         proto_result_t pr;
@@ -392,17 +398,14 @@ static bool process_frames(uint32_t now)
         fr = net_next_frame(&type, &payload, &len);
 
         if (fr == NET_FRAME_NONE) {
-            /* the 2 KiB ring empties fast when sprites stream in: refill
-             * it from lwIP a couple of times before giving up the pass,
-             * but only when the last pump left data behind (it filled the
-             * ring). A pump costs ~5 ms of lwIP/USB servicing even when
-             * nothing has arrived. */
-            if (refill++ >= 2 || !net_rx_backlog())
+            if (!(net_rx_backlog() || (late && pumped)) ||
+                (uint32_t)(now_ms() - now) >= DRAIN_MS)
                 break;
 #ifdef EXPANCE_PROBE
             probe_n[PT_REFILL]++;
 #endif
-            if (!net_pump())
+            pumped = net_pump();
+            if (!pumped)
                 break;
             n--;                 /* uint8_t: wraps back with the n++ */
             continue;
@@ -540,7 +543,7 @@ static void update_login(uint32_t now)
         send_frame(proto_enc_ping(buf, (uint16_t)now), buf);
         last_ping_ms = now;
     }
-    render_login(login_url, login_code, (uint16_t)(left / 1000u), now);
+    render_login(login_url, login_code, name_field, (uint16_t)(left / 1000u), now);
 }
 
 static void update_handshake(uint32_t now)
@@ -643,7 +646,7 @@ static void send_controls(uint16_t ctl, uint32_t now)
 static bool session_tick(uint32_t now, uint16_t ctl, bool flying, bool ack_views)
 {
     PROBE_T0();
-    net_pump();
+    pumped = net_pump();
     PROBE_LAP(PR_PUMP);
     if (!process_frames(now))
         return false;
@@ -685,6 +688,9 @@ static void go_systems(void);
 static void go_panel(uint8_t id);
 static void send_systems(uint8_t op, uint8_t section, uint8_t slot, uint8_t alloy);
 
+#define SYS_POLL_MS 1000u       /* SYSTEMS asked for again (Systems, a refit) */
+static uint32_t sys_polled;
+
 static void update_shipyard(uint32_t now)
 {
     uint8_t buf[PROTO_ENC_MAX];
@@ -703,12 +709,12 @@ static void update_shipyard(uint32_t now)
         world.have_result = world.have_result && a == SY_CHECK;
         send_frame(proto_enc_design(buf, a == SY_COMMISSION ? 1 : 0,
                                     &shipyard.design), buf);
-    } else if (a == SY_SLOT_QUERY) {   /* the picker: kits, plates, room */
-        world.have_systems = false;
-        world.sys_note[0] = '\0';
-        send_systems(SYS_OP_QUERY, 0, 0, 0);
     } else if (a == SY_SLOT_ADD) {     /* answered with SYSTEMS: its text says how it went */
         send_systems(SYS_OP_HARDPOINT, shipyard.pick, 0, 0);
+    } else if (a == SY_SLOT_STOP) {
+        send_systems(SYS_OP_STOP_SLOT, 0, 0, 0);
+    } else if (shipyard.refit && (uint32_t)(now - sys_polled) >= SYS_POLL_MS) {
+        send_systems(SYS_OP_QUERY, 0, 0, 0);   /* the slot being added, kits, room */
     }
     if (!session_tick(now, 0, false, false))
         return;
@@ -765,6 +771,14 @@ static void send_course(uint8_t sx, uint8_t sy, uint8_t body)
     game_set_course(sx, sy, body);
 }
 
+/* [alpha] on the chart and the galaxy map, with a QI Drive aboard: be there.
+ * The course goes first, for that is where the drive takes the ship (and
+ * where it flies if the server refuses the jump). */
+static bool jump_pressed(void)
+{
+    return input_pressed(2, kb_Alpha) && game_fitted(PART_QI_DRIVE);
+}
+
 static void send_scan(void)
 {
     uint8_t buf[PROTO_ENC_MAX];
@@ -787,6 +801,9 @@ static void go_refit(void)
     shipyard_enter();
     shipyard.refit = true;
     world.have_result = false;
+    world.have_systems = false;
+    world.sys_note[0] = '\0';
+    send_systems(SYS_OP_QUERY, 0, 0, 0);
 }
 
 /* [y=]: docked, the station's tabs; in flight, ask the server to dock at a
@@ -799,6 +816,14 @@ static void press_yequ(void)
         return;
     }
     go_panel(PANEL_STATION);
+}
+
+/* [math]: scan the locked ship. The server rolls, and says how it went; once
+ * the ship is read it answers with a PANEL to show instead. */
+static void press_math(void)
+{
+    uint8_t buf[PROTO_ENC_MAX];
+    send_frame(proto_enc_ui_ack(buf, UI_CLASS_SENSORS, UI_SUB_SCAN, 0, 0, PK_OPEN, NULL), buf);
 }
 
 static void go_map(void)
@@ -820,6 +845,7 @@ static uint16_t ctl_masked;
 static void update_play(uint32_t now)
 {
     world.chat_open = false;         /* (left by another way: a popup, a new ship) */
+    world.hist_open = false;
     if (input_pressed(6, kb_Clear)) {
         leave_session();
         return;
@@ -837,10 +863,12 @@ static void update_play(uint32_t now)
         if (state == ST_PANEL)
             return;
     }
-    if (world.panel_new && (world.panel.flags & PANEL_F_SHOW)) {
+    if (world.panel_new) {
         go_panel(PANEL_NONE);        /* the server's answer to [y=] in space */
         return;
     }
+    if (input_pressed(2, kb_Math))
+        press_math();
     if (input_pressed(1, kb_Mode))
         send_action(ACT_NEXT_WEAPON);
     if (input_pressed(3, kb_GraphVar))   /* engage the next contact, or let go */
@@ -868,6 +896,12 @@ static void update_play(uint32_t now)
         world.chat_open = true;
         world.chat_note = NULL;
         world.chat_mode = TEXT_UPPER;
+        return;
+    }
+    if (input_pressed(2, kb_Log)) {  /* the console: past chat, alerts, messages */
+        state = ST_CONSOLE;
+        world.hist_open = true;
+        world.hist_at = 0;
         return;
     }
     if (input_pressed(6, kb_Div))
@@ -953,6 +987,31 @@ static void update_chat(uint32_t now)
     render_play(now);
 }
 
+/* ---- console: [log] in flight -------------------------------------------
+ * The past messages over the flight view, which goes on as under the chat
+ * window. Up/down scroll a line, left/right a page. */
+static void update_console(uint32_t now)
+{
+    if (input_pressed(6, kb_Clear) || input_pressed(2, kb_Log)) {
+        world.hist_open = false;
+        go_play();
+        return;
+    }
+    if (input_repeat(7, kb_Up))
+        game_hist_scroll(1);
+    else if (input_repeat(7, kb_Down))
+        game_hist_scroll(-1);
+    else if (input_repeat(7, kb_Left))
+        game_hist_scroll(HIST_SHOWN - 1);
+    else if (input_repeat(7, kb_Right))
+        game_hist_scroll(-(HIST_SHOWN - 1));
+    if (!session_tick(now, 0, true, true))
+        return;
+    game_predict(now);
+    game_age_effects();
+    render_play(now);
+}
+
 static void send_target(uint16_t id, uint8_t flags)
 {
     uint8_t buf[PROTO_ENC_MAX];
@@ -965,7 +1024,7 @@ static uint16_t contact_id(uint8_t i)
     return (uint16_t)(c[0] | (c[1] << 8));
 }
 
-/* Tactical: pick a ship; ALPHA locks it, ENTER locks it and intercepts,
+/* Tactical: ALPHA cloaks (or shows) the ship; pick another: ENTER locks it and intercepts,
  * [X,T,theta,n] locks it and engages it (follows it in the combat mode;
  * the server refuses with sensors <= 50 %). */
 static void update_map_tactical(void)
@@ -974,6 +1033,8 @@ static void update_map_tactical(void)
     uint8_t n = map_ships(idx), at = 0, i;
     bool follow;
 
+    if (input_pressed(2, kb_Alpha))
+        send_action(ACT_CLOAK);
     for (i = 0; i < n; i++)
         if (contact_id(idx[i]) == map.ship)
             at = i;
@@ -984,8 +1045,6 @@ static void update_map_tactical(void)
     map.ship = n ? contact_id(idx[at]) : 0;
     if (!map.ship)
         return;
-    if (input_pressed(2, kb_Alpha))
-        send_target(map.ship, 0);
     follow = input_pressed(3, kb_GraphVar);
     if (follow || input_pressed(6, kb_Enter)) {
         send_target(map.ship, follow ? TARGET_FOLLOW : TARGET_INTERCEPT);
@@ -994,24 +1053,38 @@ static void update_map_tactical(void)
     }
 }
 
+/* The chart's pages, [left] / [right]: Sector | Tactical | Missions. */
+static void map_page(bool tactical)
+{
+    static uint8_t other_zoom = MAP_ZOOM_DEFAULT;   /* the other mode's zoom */
+    uint8_t z = map.zoom;
+    if (map.tactical == tactical)
+        return;
+    map.tactical = tactical;
+    map.zoom = other_zoom;
+    other_zoom = z;
+    if (tactical) {                  /* fit the farthest ship on the chart */
+        static uint8_t idx[MAX_CONTACTS];
+        uint8_t n = map_ships(idx);
+        uint32_t far = 30000UL;
+        while (n--) {
+            uint32_t r = proto_u32(&world.contacts[idx[n] * CONTACT_BYTES + 6]);
+            if (r > far)
+                far = r;
+        }
+        map.zoom = map_fit_zoom(far);
+    }
+}
+
 static void update_map_chart(void)
 {
-    if (input_pressed(7, kb_Left) || input_pressed(7, kb_Right)) {
-        static uint8_t other_zoom = MAP_ZOOM_DEFAULT;   /* the other mode's zoom */
-        uint8_t z = map.zoom;
-        map.tactical = !map.tactical;
-        map.zoom = other_zoom;
-        other_zoom = z;
-        if (map.tactical) {          /* fit the farthest ship on the chart */
-            static uint8_t idx[MAX_CONTACTS];
-            uint8_t n = map_ships(idx);
-            uint32_t far = 30000UL;
-            while (n--) {
-                uint32_t r = proto_u32(&world.contacts[idx[n] * CONTACT_BYTES + 6]);
-                if (r > far)
-                    far = r;
-            }
-            map.zoom = map_fit_zoom(far);
+    bool left = input_pressed(7, kb_Left);
+    if (left || input_pressed(7, kb_Right)) {
+        if (left == map.tactical) {
+            map_page(!left);
+        } else {
+            go_panel(PANEL_MISSIONS);
+            return;
         }
     }
     if (input_repeat(6, kb_Add) && map.zoom > 0)
@@ -1026,9 +1099,14 @@ static void update_map_chart(void)
         map.sel--;
     if (input_repeat(7, kb_Down) && map.sel + 1 < world.nbodies)
         map.sel++;
-    if (input_pressed(6, kb_Enter) && map.sel < world.nbodies) {
-        send_course(world.sx, world.sy, map.sel);
-        go_play();
+    if (map.sel < world.nbodies) {
+        bool jump = jump_pressed();
+        if (jump || input_pressed(6, kb_Enter)) {
+            send_course(world.sx, world.sy, map.sel);
+            if (jump)
+                send_action(ACT_INTERPOSE);
+            go_play();
+        }
     }
 }
 
@@ -1038,8 +1116,11 @@ static void update_map_galaxy(void)
     if (input_repeat(7, kb_Right) && map.gx < GALAXY_SIZE - 1) map.gx++;
     if (input_repeat(7, kb_Up) && map.gy < GALAXY_SIZE - 1) map.gy++;   /* +y is up */
     if (input_repeat(7, kb_Down) && map.gy > 0) map.gy--;
-    if (input_pressed(6, kb_Enter)) {
+    bool jump = jump_pressed();
+    if (jump || input_pressed(6, kb_Enter)) {
         send_course(map.gx, map.gy, COURSE_CENTRE);
+        if (jump)
+            send_action(ACT_INTERPOSE);
         go_play();
     }
 }
@@ -1059,6 +1140,12 @@ static void update_map(uint32_t now)
         map.gx = world.sx;
         map.gy = world.sy;
     }
+    if (world.panel_new && world.ui.class_ == UI_CLASS_SENSORS) {
+        go_panel(PANEL_NONE);        /* the ship [math] has read */
+        return;
+    }
+    if (map.mode == MAP_CHART && map.tactical && input_pressed(2, kb_Math))
+        press_math();
     if (input_pressed(1, kb_2nd))
         send_scan();
     if (input_pressed(1, kb_Del))
@@ -1081,26 +1168,33 @@ static void update_map(uint32_t now)
  * player station's Store / Refit / Station); Systems [left]/[right]: the
  * hold. [left]/[right] tabs, up/down rows, +/- amounts, [enter] does it
  * (or, on a text row, types a line), [del] empties / removes. */
-static uint8_t panel_id, panel_sel, panel_len, panel_mode;
+static uint8_t panel_class, panel_sub, panel_sel, panel_len, panel_mode;
 static bool panel_typing;
-static char panel_text[PANEL_TEXT_MAX + 1];
+static char panel_text[UI_TEXT_MAX + 1];
 
 static void send_panel(uint8_t key, uint8_t tab, const char *text)
 {
     uint8_t buf[PROTO_ENC_MAX];
-    send_frame(proto_enc_panel_op(buf, panel_id, tab, panel_sel, key, text), buf);
+    send_frame(proto_enc_ui_ack(buf, panel_class, panel_sub, tab, panel_sel, key, text), buf);
 }
 
-/* id: open it (PANEL_NONE: show the one that just came) */
+/* id: open it (PANEL_NONE: show the one that just came from the server) */
 static void go_panel(uint8_t id)
 {
+    /* old PANEL_* id -> (class, sub) for the outgoing UI_ACK */
+    static const uint8_t id_cls[] = {0, UI_CLASS_DOCK, UI_CLASS_CARGO,
+                                     UI_CLASS_DOCK, UI_CLASS_CARGO, UI_CLASS_SENSORS};
+    static const uint8_t id_sub[] = {0, UI_SUB_STATION, UI_SUB_HOLD,
+                                     UI_SUB_SPACE, UI_SUB_MISSIONS, UI_SUB_SCAN};
     state = ST_PANEL;
     panel_typing = false;
     if (id == PANEL_NONE) {
-        panel_id = world.panel.panel;
+        panel_class = world.ui.class_;
+        panel_sub   = world.ui.sub;
         return;                      /* world.panel_new: picked up below */
     }
-    panel_id = id;
+    panel_class = id < sizeof id_cls ? id_cls[id] : 0;
+    panel_sub   = id < sizeof id_sub ? id_sub[id] : 0;
     panel_sel = 0;
     world.have_panel = false;
     send_panel(PK_OPEN, 0, NULL);
@@ -1108,17 +1202,17 @@ static void go_panel(uint8_t id)
 
 static const panel_row_t *panel_row(uint8_t i)
 {
-    const msg_panel_t *pn = &world.panel;
+    const msg_ui_t *pn = &world.ui;
     return i >= pn->first && i < pn->first + pn->nrows ? &pn->rows[i - pn->first] : NULL;
 }
 
 static void update_panel(uint32_t now)
 {
-    const msg_panel_t *pn = &world.panel;
+    const msg_ui_t *pn = &world.ui;
     if (world.panel_new) {
         world.panel_new = false;
         panel_sel = pn->sel;
-        if (pn->flags & PANEL_F_REFIT) {
+        if (pn->flags & UI_F_REFIT) {
             go_refit();
             return;
         }
@@ -1137,15 +1231,24 @@ static void update_panel(uint32_t now)
             panel_typing = false;
             if (panel_len)
                 send_panel(PK_TEXT, pn->tab, panel_text);
-        } else if ((c = input_typed_char(panel_mode)) != 0 && panel_len < PANEL_TEXT_MAX
+        } else if ((c = input_typed_char(panel_mode)) != 0 && panel_len < UI_TEXT_MAX
                    && proto_char_ok(c) && (c != ' ' || panel_len)) {
             panel_text[panel_len++] = c;
             panel_text[panel_len] = '\0';
         }
+    } else if (panel_class == UI_CLASS_CARGO && panel_sub == UI_SUB_MISSIONS &&
+               (input_pressed(7, kb_Left) || input_pressed(7, kb_Right))) {
+        send_panel(PK_CLOSE, 0, NULL);   /* (before the list has come, too) */
+        map_page(input_pressed(7, kb_Left));
+        state = ST_MAP;
+        return;
     } else if (input_pressed(6, kb_Clear) ||
-               (input_pressed(1, kb_Yequ) && panel_id != PANEL_CARGO)) {
+               (panel_class == UI_CLASS_SENSORS && input_pressed(2, kb_Math)) ||
+               (panel_class != UI_CLASS_CARGO &&
+                input_pressed(1, panel_class == UI_CLASS_CARGO &&
+                               panel_sub == UI_SUB_MISSIONS ? kb_Graph : kb_Yequ))) {
         send_panel(PK_CLOSE, 0, NULL);
-        if (panel_id == PANEL_CARGO)
+        if (panel_class == UI_CLASS_CARGO && panel_sub == UI_SUB_HOLD)
             go_systems();
         else
             go_play();
@@ -1159,7 +1262,7 @@ static void update_panel(uint32_t now)
                 t = t ? (uint8_t)(t - 1) : (uint8_t)(pn->ntabs - 1);
             else
                 t = t + 1 < pn->ntabs ? (uint8_t)(t + 1) : 0;
-            if (panel_id == PANEL_CARGO && t == 0) {   /* Systems | Cargo */
+            if (panel_class == UI_CLASS_CARGO && panel_sub == UI_SUB_HOLD && t == 0) {
                 send_panel(PK_CLOSE, 0, NULL);
                 go_systems();
                 return;
@@ -1204,7 +1307,8 @@ static void update_panel(uint32_t now)
     }
     if (!session_tick(now, 0, true, false))
         return;
-    if (panel_id == PANEL_STATION && !(world.st.flags & STF_DOCKED) && world.have_status) {
+    if (panel_class == UI_CLASS_DOCK && panel_sub != UI_SUB_SPACE &&
+        !(world.st.flags & STF_DOCKED) && world.have_status) {
         go_play();                   /* undocked (or destroyed) underneath */
         return;
     }
@@ -1214,10 +1318,7 @@ static void update_panel(uint32_t now)
 
 /* ---- [window] systems: the ship's workshop ------------------------------ */
 
-#define SYS_POLL_MS 1000u
-
 static uint8_t sys_sel, sys_alloy;
-static uint32_t sys_polled;
 
 static void send_systems(uint8_t op, uint8_t section, uint8_t slot, uint8_t alloy)
 {
@@ -1471,7 +1572,7 @@ static bool in_session(app_state_t s)
 {
     return s == ST_SHIPYARD || s == ST_PLAY || s == ST_MAP || s == ST_POWER ||
            s == ST_PANEL || s == ST_SYSTEMS || s == ST_PART ||
-           s == ST_CHAT;
+           s == ST_CHAT || s == ST_CONSOLE;
 }
 
 int main(void)
@@ -1581,6 +1682,7 @@ int main(void)
         case ST_NOTICE:    update_notice(); break;
         case ST_POPUP:     update_popup(now); break;
         case ST_CHAT:      update_chat(now); break;
+        case ST_CONSOLE:   update_console(now); break;
         default:           state = ST_QUIT; break;
         }
         net_flush();          /* this pass's INPUT / VIEW_ACK / PING: one packet */
