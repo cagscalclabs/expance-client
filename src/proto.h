@@ -551,12 +551,12 @@ typedef struct {
 #define UI_CLASS_SYSTEMS   5
 #define UI_CLASS_MAP       6
 
-#define UI_SUB_STATION     1
-#define UI_SUB_WAYPOINT    2
+#define UI_SUB_WAYPOINT    1
+#define UI_SUB_STATION     2
 #define UI_SUB_SPACE       3
-#define UI_SUB_HOLD        4
-#define UI_SUB_MISSIONS    5
-#define UI_SUB_SCAN        6
+#define UI_SUB_HOLD        1
+#define UI_SUB_MISSIONS    2
+#define UI_SUB_SCAN        1
 
 #define UI_F_SEL           0x01
 #define UI_F_REFIT         0x02   /* open the shipyard */
