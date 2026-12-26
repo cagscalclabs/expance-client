@@ -1257,19 +1257,21 @@ static void update_panel(uint32_t now)
         const panel_row_t *r;
         uint8_t i = panel_sel;
         if (input_pressed(7, kb_Left) || input_pressed(7, kb_Right)) {
-            uint8_t t = pn->tab;
-            if (input_pressed(7, kb_Left))
-                t = t ? (uint8_t)(t - 1) : (uint8_t)(pn->ntabs - 1);
-            else
-                t = t + 1 < pn->ntabs ? (uint8_t)(t + 1) : 0;
-            if (panel_class == UI_CLASS_CARGO && panel_sub == UI_SUB_HOLD && t == 0) {
-                send_panel(PK_CLOSE, 0, NULL);
-                go_systems();
-                return;
-            }
-            if (t != pn->tab) {
-                panel_sel = 0;
-                send_panel(PK_TAB, t, NULL);
+            if (pn->ntabs > 0) {
+                uint8_t t = pn->tab;
+                if (input_pressed(7, kb_Left))
+                    t = t ? (uint8_t)(t - 1) : (uint8_t)(pn->ntabs - 1);
+                else
+                    t = t + 1 < pn->ntabs ? (uint8_t)(t + 1) : 0;
+                if (panel_class == UI_CLASS_CARGO && panel_sub == UI_SUB_HOLD && t == 0) {
+                    send_panel(PK_CLOSE, 0, NULL);
+                    go_systems();
+                    return;
+                }
+                if (t != pn->tab) {
+                    panel_sel = 0;
+                    send_panel(PK_TAB, t, NULL);
+                }
             }
         }
         if (input_repeat(7, kb_Up) || input_repeat(7, kb_Down)) {
