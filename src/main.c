@@ -1059,7 +1059,7 @@ static void update_map_tactical(void)
     }
 }
 
-/* The chart's pages, [left] / [right]: Sector | Tactical | Missions. */
+/* The chart's pages, [left] / [right]: Sector | Tactical | Missions | PDA. */
 static void map_page(bool tactical)
 {
     static uint8_t other_zoom = MAP_ZOOM_DEFAULT;   /* the other mode's zoom */
@@ -1089,7 +1089,7 @@ static void update_map_chart(void)
         if (left == map.tactical) {
             map_page(!left);
         } else {
-            go_panel(PANEL_MISSIONS);
+            go_panel(left ? PANEL_PDA : PANEL_MISSIONS);
             return;
         }
     }
@@ -1170,10 +1170,11 @@ static void update_map(uint32_t now)
 }
 
 /* ---- PANEL: the screens the server lays out ----------------------------
- * [y=] docked: the station's tabs (Buy / Sell / Store / Refit, or a
- * player station's Store / Refit / Station); Systems [left]/[right]: the
+ * [y=] docked: the station's tabs (Buy / Sell / Vault / Refit, or a
+ * player station's Vault / Refit / Station); Systems [left]/[right]: the
  * hold. [left]/[right] tabs, up/down rows, +/- amounts, [enter] does it
- * (or, on a text row, types a line), [del] empties / removes. */
+ * (or, on a text row, types a line), [del] empties / removes, [stat] opens
+ * the page behind a row (a station's module) and goes back from it. */
 static uint8_t panel_class, panel_sub, panel_sel, panel_len, panel_mode;
 static bool panel_typing;
 static char panel_text[UI_TEXT_MAX + 1];
@@ -1189,9 +1190,11 @@ static void go_panel(uint8_t id)
 {
     /* old PANEL_* id -> (class, sub) for the outgoing UI_ACK */
     static const uint8_t id_cls[] = {0, UI_CLASS_DOCK, UI_CLASS_CARGO,
-                                     UI_CLASS_DOCK, UI_CLASS_CARGO, UI_CLASS_SENSORS};
+                                     UI_CLASS_DOCK, UI_CLASS_CARGO, UI_CLASS_SENSORS,
+                                     UI_CLASS_CARGO};
     static const uint8_t id_sub[] = {0, UI_SUB_STATION, UI_SUB_HOLD,
-                                     UI_SUB_SPACE, UI_SUB_MISSIONS, UI_SUB_SCAN};
+                                     UI_SUB_SPACE, UI_SUB_MISSIONS, UI_SUB_SCAN,
+                                     UI_SUB_PDA};
     state = ST_PANEL;
     panel_typing = false;
     if (id == PANEL_NONE) {
@@ -1242,17 +1245,26 @@ static void update_panel(uint32_t now)
             panel_text[panel_len++] = c;
             panel_text[panel_len] = '\0';
         }
-    } else if (panel_class == UI_CLASS_CARGO && panel_sub == UI_SUB_MISSIONS &&
+    } else if (panel_class == UI_CLASS_CARGO && panel_sub != UI_SUB_HOLD &&
                (input_pressed(7, kb_Left) || input_pressed(7, kb_Right))) {
+        bool left = input_pressed(7, kb_Left);
         send_panel(PK_CLOSE, 0, NULL);   /* (before the list has come, too) */
-        map_page(input_pressed(7, kb_Left));
+        if (left == (panel_sub == UI_SUB_PDA)) {     /* Missions <-> PDA */
+            go_panel(left ? PANEL_MISSIONS : PANEL_PDA);
+            return;
+        }
+        map_page(left);                  /* Missions -> Tactical, PDA -> Sector */
         state = ST_MAP;
         return;
+    } else if (world.have_panel && panel_class == UI_CLASS_DOCK && panel_sub != UI_SUB_SPACE &&
+               (input_pressed(4, kb_Stat) ||
+                ((pn->flags & UI_F_BACK) && input_pressed(6, kb_Clear)))) {
+        send_panel(PK_STAT, pn->tab, NULL);
     } else if (input_pressed(6, kb_Clear) ||
                (panel_class == UI_CLASS_SENSORS && input_pressed(2, kb_Math)) ||
                input_pressed(1, panel_class != UI_CLASS_CARGO ? kb_Yequ
-                                : panel_sub == UI_SUB_MISSIONS ? kb_Graph : kb_Window)) {
-        /* (the key that opened it closes it: [window] the hold, [graph] the missions) */
+                                : panel_sub != UI_SUB_HOLD ? kb_Graph : kb_Window)) {
+        /* (the key that opened it closes it: [window] the hold, [graph] the missions and the PDA) */
         send_panel(PK_CLOSE, 0, NULL);
         if (panel_class == UI_CLASS_CARGO && panel_sub == UI_SUB_HOLD &&
             !input_pressed(1, kb_Window))

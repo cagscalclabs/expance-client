@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        34
+#define PROTO_MINOR        36
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -527,8 +527,9 @@ typedef struct {
 #define PANEL_STATION    1
 #define PANEL_CARGO      2
 #define PANEL_SPACE      3
-#define PANEL_MISSIONS   4   /* the chart's third page: Sector | Tactical | Missions (1.28) */
+#define PANEL_MISSIONS   4   /* the chart's third page: Sector | Tactical | Missions | PDA (1.28) */
 #define PANEL_INTEL      5   /* [math]: the locked ship, scanned (1.30) */
+#define PANEL_PDA        6   /* the chart's fourth page: the pilot's intel (1.36) */
 #define PK_OPEN          0
 #define PK_SELECT        1
 #define PK_TAB           2
@@ -539,6 +540,7 @@ typedef struct {
 #define PK_SECOND        7
 #define PK_TEXT          8
 #define PK_CLOSE         9
+#define PK_STAT          10     /* [stat]: the page behind the row, or back (1.35) */
 #define PANEL_F_SEL      0x01
 #define PANEL_F_REFIT    0x02   /* open the shipyard */
 #define PANEL_F_SHOW     0x04   /* show it now ([y=] in space) */
@@ -562,10 +564,12 @@ typedef struct {
 #define UI_SUB_SPACE       3
 #define UI_SUB_HOLD        1
 #define UI_SUB_MISSIONS    2
+#define UI_SUB_PDA         3   /* (1.36) */
 #define UI_SUB_SCAN        1
 
 #define UI_F_SEL           0x01
 #define UI_F_REFIT         0x02   /* open the shipyard */
+#define UI_F_BACK          0x08   /* a page behind a row: [stat] / [clear] go back (1.35) */
 #define UI_TEXT_MAX        PANEL_TEXT_MAX
 
 /* MSG_UI keymask bits */

@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.34
+# ExpanCE wire protocol, version 1.36
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -48,6 +48,8 @@ here and lands in both repos together.
 | 1.32 | Several targets at once: ACTION 17, STATUS `multi` and `extra` at its end, upgrade stat 25, Targeting |
 | 1.33 | ACTIONs 18 and 19 move charge between the shield facets |
 | 1.34 | The heavy ships: a section of a design has up to 5 slots, SYSTEMS up to 30 rows, PARTS up to 40 parts; frames 3 Heavy Cruiser and 4 Heavy Corvette, parts 33 Advanced shields, 34 Advanced emitter and 35 Quantum drive, upgrade stat 26, Boost |
+| 1.35 | Pages behind a panel row: UI_ACK key 10 (STAT) and UI flag 0x08 (a page is open: STAT and CLEAR go back). Station screens: Store is now Vault, one for each pilot; a station's inventory is on its Station tab |
+| 1.36 | The PDA, the chart's fourth page: UI class 2, sub 3. A planet mission may pay in intel (its row says Intel for the credits) |
 
 ## Transport
 
@@ -976,7 +978,7 @@ renderer covers every station screen; the client sends the keys pressed
 as PANEL_OP and the server answers each with a new PANEL.
 
 ```
-u8  panel           // 1 station (docked), 2 cargo hold, 3 space (nothing in range), 4 missions, 5 intel
+u8  panel           // 1 station (docked), 2 cargo hold, 3 space (nothing in range), 4 missions, 5 intel, 6 PDA
 u8  tab             // the tab shown
 u8  ntabs           // <= 6
 ntabs × str tab     // tab names (<= 10 chars)
@@ -1007,41 +1009,47 @@ select `row`, 2 show tab `tab`, 3 + (add / more / upgrade), 4 − (remove /
 less / downgrade), 5 ENTER (do it: buy, sell, move, give, fit), 6 DEL
 (empty the cart, detach, remove), 7 2nd, 8 text (`text`: the line typed
 for a text row), 9 close. A key on a row acts on the row at that index as
-the list stands; a key for a panel that is not open is answered with the
+the list stands; (1.35) 10 STAT: open the page behind the row (a station's module), or go back from it. A key for a panel that is not open is answered with the
 open one (or nothing).
 
 Panel 1, docked at a **Waypoint** (the server's stations; unaligned, open
-to every pilot): tabs Buy, Sell, Store, Refit. Buy and Sell are carts: +
+to every pilot): tabs Buy, Sell, Vault, Refit. Buy and Sell are carts: +
 and − put items (and station modules, fitted on the spot) in and out, and
-nothing is charged or paid until ENTER. Store moves items between the hold
-and the pilot's storage at that station (+ into storage, − back aboard,
-ENTER moves them); stored items stay there when the ship is lost. Refit:
+nothing is charged or paid until ENTER. Vault moves items between the hold
+and the pilot's vault (+ into it, − back aboard, ENTER moves them): one vault of
+20,000 kg, the same at every Waypoint and every station of the pilot's own, kept when
+the ship is lost. Refit:
 ENTER answers with flag 0x02 (the client opens its shipyard and sends
 DESIGN as before). Docked at a **player station** (its owner and members
-only): tabs Store, Refit and Station (with Buy before Station, for a pilot who has
-reached goods sold only far out): the station's credit pool (give
-credits and steel), its module slots, the modules and each upgradeable
-stat's level (up to 10), the members and its name. Members give, buy
+only): tabs Vault (its owner's only), Refit and Station (with Buy before Station, for a pilot who has
+reached goods sold only far out). Station lists its name, its inventory (what is kept in
+the station: + puts goods in, − marks them to take aboard, ENTER moves them; free for the
+owner, at a price for members; only the owner takes steel out), its modules, one row each,
+the credit pool, the supply orders, the tests, the members and "Add a module".
+STAT or ENTER on a module opens its page: health, each upgradeable stat's level (up to
+10), better alloys, a fabricator's orders, its numbers. ENTER opens the supply orders and
+the modules to add. While a page is open UI has flag 0x08: STAT and CLEAR both send STAT,
+which goes back to the row it was opened from. Members give, buy
 slots, fit and upgrade; only the owner downgrades, detaches, edits the
-members or renames. Its Store tab also lists the station's stock of
-rounds (− marks rounds to take aboard, ENTER takes them: free for the
-owner, half price for members) and its daily supply budget (the owner's
+members or renames. The supply orders are the daily supply budget (the owner's
 + / − and ENTER), which the server spends on rounds once a day,
-and the owner's supply discount (ENTER spends a diplomacy point). + on a stock row
-puts goods in. Under a Fabricator the Station tab has what it makes and how many to
+the owner's supply discount (ENTER spends a diplomacy point), and the owner's
+supply list (ENTER: buy, hold or sell; + / − how many a buy keeps in stock). A Fabricator's page has what it makes and how many to
 keep in stock (+ / −, the owner's), and how it is getting on.
 
-The Station tab's "Test defenses" (server only, no new messages): while a
+The Station tab's "Test defenses, AI waves" (server only, no new messages): while a
 wave attacks, STATUS has flag 0x02 (docked) clear and shows the station's
 hull, shields, weapons and power for the ship's, and VIEW is of the station from outside; the
 left and right / up and down keys of INPUT turn it, and ACTION 9 ends the
 test. After each wave comes a STATUS with the flag set again, then panel 1
 with flag 0x04: how the station stands; ENTER on its rows goes on or ends it.
+"Test defenses, self" undocks the pilot to attack it; ACTION 9 ends that too, and the
+same STATUS and panel follow.
 
 Panel 2 is the cargo hold (tabs Systems, Cargo; the client shows its own
 Systems screen for tab 0). Panel 3 comes with flag 0x04 as the answer to
 ACTION 9 with nothing in range: found a station there (a text row: its
-name; 50,000 credits) or deliver steel plates to one being built, or have the pilot's
+name; from 50,000 credits) or deliver steel plates to one being built, or have the pilot's
 finished station move here (ENTER twice). While somebody
 hails the pilot, ACTION 9 is answered with that talk instead, wherever the ship is.
 
@@ -1052,7 +1060,7 @@ no PANEL. Once the ship has been read, key 0 is answered with the panel, flag
 the only keys that do anything are 1 and 9). While it is open the server also sends
 it unasked, without the flag, when something on it has changed.
 
-Panel 4 (1.28) is the chart's third page (tabs Sector, Tactical, Missions;
+Panel 4 (1.28) is the chart's third page (tabs Sector, Tactical, Missions, PDA;
 the client draws the first two itself, and sends key 9 when it goes to
 them). It lists the patrol, the pilot's planet mission, and what the planet
 the ship is in orbit of offers, or else the planets of the sector that have
@@ -1060,6 +1068,11 @@ work. ENTER takes an offer; on the patrol, the mission or a planet it sets
 the course. DEL on the mission, twice, gives it up. While it is open the
 server sends it again, unasked and without flag 0x04, when what it says has
 changed (every 2 s at most).
+
+Panel 6 (1.36) is the chart's fourth page, the PDA: the intel the pilot has, one row for
+each clue (what about, of what, the sector), the newest first. `detail` is the selected
+clue (up to three lines), so SELECT turns from one to the next; no other key does
+anything but CLOSE. The client turns the pages: it closes one and opens the next.
 
 Within 20 km of a Waypoint there is no combat: no damage is done to or by
 a ship there (training and practice drones excepted), and the Vex leave
@@ -1252,7 +1265,8 @@ str text            // result of op 5 or 6, or "" (≤ 60 chars)
 Upgradable stats (each +1 level up to `max_level`: 3, and up to 7 with the
 pilot's Advanced training; per level): 1 damage (+10 %), 2 fire
 rate (−10 % cooldown), 3 efficiency (−10 % energy a shot, +25 % range), 4 volley (+1 shot
-at will) for energy weapons; 5 magazine (+1 round), 6 reload (−15 % time),
+at will) for energy weapons; 5 magazine (+1 round; a
+torpedo tube's goes to 2 rounds, one more per rank of Advanced Combat), 6 reload (−15 % time),
 16 round speed (+15 %, homing turn rate too) for launchers; 7 shield pool (+15 %), 8 recharge (+15 %) for shields; 9
 thrust (+10 %) for engines; 10 output (+10 %) for generators; 11 cooling
 (+15 %) for radiators; 12 range (+15 %) for sensors; 13 capacity (+20 %)
