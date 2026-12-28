@@ -1425,6 +1425,24 @@ static void update_systems(uint32_t now)
         else if (input_pressed(4, kb_Stat) && sec != SYS_HULL) {
             go_part(sec, slot);
             return;
+        } else if (input_pressed(1, kb_Mode) && sys_sel) {
+            /* cat index → SYS_* (0xFF: no power system for this cat) */
+            static const uint8_t cat_sys[11] = {
+                0xFF, 0xFF, 0xFF,
+                SYS_ENGINES,  /* 3: ENGINE */
+                SYS_RCS,      /* 4: MANEUVER */
+                SYS_WEAPONS,  /* 5: WEAPON */
+                0xFF,         /* 6: ARMOR */
+                SYS_COOLING,  /* 7: THERMAL */
+                0xFF,         /* 8: UTILITY */
+                SYS_SHIELDS,  /* 9: SHIELD */
+                SYS_SENSORS,  /* 10: SENSOR */
+            };
+            const part_t *p = game_part(sy->rows[sys_sel - 1].part);
+            if (p && p->cat < sizeof cat_sys && cat_sys[p->cat] != 0xFF) {
+                uint8_t sys = cat_sys[p->cat];
+                send_power(sys, power_level(sys) ? 0 : LEVEL_MAX);
+            }
         }
     }
     if ((uint32_t)(now - sys_polled) >= SYS_POLL_MS)

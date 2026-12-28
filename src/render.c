@@ -3646,7 +3646,7 @@ void render_systems(uint8_t sel, uint8_t alloy, uint32_t now)
         text_center_wrap(world.sys_note, y + 9, C_ORANGE, 2);
 
     text("ENTER repair  2nd rebuild  DEL stop job", 4, 211, C_DIM);
-    text("+/- alloy   STAT part stats", 4, 221, C_DIM);
+    text("+/- alloy   STAT part stats   MODE online/off", 4, 221, C_DIM);
     text("<> Cargo tab   WINDOW/CLEAR back", 4, 231, C_DIM);
     frame_end();
 }
