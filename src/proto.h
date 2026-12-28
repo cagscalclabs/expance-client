@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        36
+#define PROTO_MINOR        37
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -101,6 +101,7 @@
 #define ACT_SHIELDS_EQUAL  18  /* [(]: share the shields' charge between the sides (1.33) */
 #define ACT_SHIELDS_HIT    19  /* [)]: ... or send it to those under attack */
 #define PART_QI_DRIVE      30
+#define PART_QTEL          39   /* quantum teleporter (1.37) */
 
 /* POWER_SET / POWER systems */
 #define SYS_ENGINES        0
@@ -527,9 +528,10 @@ typedef struct {
 #define PANEL_STATION    1
 #define PANEL_CARGO      2
 #define PANEL_SPACE      3
-#define PANEL_MISSIONS   4   /* the chart's third page: Sector | Tactical | Missions | PDA (1.28) */
+#define PANEL_MISSIONS   4   /* the chart's third page: Sector | Tactical | [Transport |] Missions | PDA (1.28) */
 #define PANEL_INTEL      5   /* [math]: the locked ship, scanned (1.30) */
 #define PANEL_PDA        6   /* the chart's fourth page: the pilot's intel (1.36) */
+#define PANEL_TRANSPORT  7   /* the chart's QTEL page (1.37; only shown when fitted) */
 #define PK_OPEN          0
 #define PK_SELECT        1
 #define PK_TAB           2
@@ -541,6 +543,7 @@ typedef struct {
 #define PK_TEXT          8
 #define PK_CLOSE         9
 #define PK_STAT          10     /* [stat]: the page behind the row, or back (1.35) */
+#define PK_ALPHA         11     /* [alpha]: trade request or pacify (transport tab, 1.37) */
 #define PANEL_F_SEL      0x01
 #define PANEL_F_REFIT    0x02   /* open the shipyard */
 #define PANEL_F_SHOW     0x04   /* show it now ([y=] in space) */
@@ -558,6 +561,7 @@ typedef struct {
 #define UI_CLASS_POWER     4
 #define UI_CLASS_SYSTEMS   5
 #define UI_CLASS_MAP       6
+#define UI_CLASS_TRANSPORT 7   /* quantum teleporter tab (1.37) */
 
 #define UI_SUB_WAYPOINT    1
 #define UI_SUB_STATION     2
@@ -626,6 +630,7 @@ typedef struct {
 #define SYS_OP_LOAD      6      /* alloy byte: the MARKET item */
 #define SYS_OP_HARDPOINT 7      /* section: where the new slot goes */
 #define SYS_OP_STOP_SLOT 8      /* stop the first hardpoint (1.26) */
+#define SYS_OP_POWER     9      /* sec+slot: 0=offline, 1=online */
 #define SYS_JOB_REPAIR   1
 #define SYS_JOB_BUILD    2
 #define SYS_JOB_UPGRADE  3
@@ -639,7 +644,8 @@ typedef struct {
 #define ALLOY_COUNT      4
 
 typedef struct {
-    uint8_t  section, slot, part, alloy, health, plates;
+    uint8_t  section, slot, part, alloy, health;
+    uint8_t  plates;    /* rebuild cost; bit 7: slot is offline (SYS_OP_POWER) */
     uint16_t build_s;
 } systems_row_t;
 

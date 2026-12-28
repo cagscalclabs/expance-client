@@ -3582,7 +3582,7 @@ void render_systems(uint8_t sel, uint8_t alloy, uint32_t now)
     first = sel >= SYS_ROWS_SHOWN ? (uint8_t)(sel - SYS_ROWS_SHOWN + 1) : 0;
     for (i = first; i < n && i < first + SYS_ROWS_SHOWN; i++) {
         uint8_t sec = SYS_HULL, slot = 0, part = 0, al = sy->hull_alloy, hp = sy->hull;
-        bool busy;
+        bool busy, offline = false;
         if (i) {
             const systems_row_t *x = &sy->rows[i - 1];
             sec = x->section;
@@ -3592,18 +3592,23 @@ void render_systems(uint8_t sel, uint8_t alloy, uint32_t now)
             hp = x->health;
         }
         busy = sy->job && sy->job_section == sec && (sec == SYS_HULL || sy->job_slot == slot);
+        offline = i != 0 && (sy->rows[i - 1].plates & 0x80) != 0;
         y = SYS_ROW_Y + (i - first) * SYS_ROW_H;
         if (i == sel) {
             gfx_SetColor(C_DKBLUE);
             gfx_FillRectangle(1, y - 3, 318, SYS_ROW_H);
-            gfx_SetColor(C_CYAN);
+            gfx_SetColor(offline ? C_RED : C_CYAN);
             gfx_Rectangle(1, y - 3, 318, SYS_ROW_H);
         }
         p = sys_what(buf, sec, part);
+        if (offline) {
+            memcpy(p, " [off]", 6);
+            p += 6;
+        }
         if (busy)
             *p++ = '*';
         *p = '\0';
-        text(buf, 4, y, i == sel ? C_WHITE : C_GREY);
+        text(buf, 4, y, offline ? (i == sel ? C_RED : C_DIM) : (i == sel ? C_WHITE : C_GREY));
         text(alloy_names[al], 180, y, alloy_colors[al]);
         bar(236, y, 40, hp, supply_color(hp));
         p = fmt_uint(buf, hp, 1);
@@ -3623,7 +3628,7 @@ void render_systems(uint8_t sel, uint8_t alloy, uint32_t now)
         /* the hull row (0): the frame, repaired in plates of its own alloy */
         const systems_row_t *x = sel ? &sy->rows[sel - 1] : NULL;
         uint8_t cur = x ? x->alloy : sy->hull_alloy;
-        uint16_t plates = x ? x->plates : sy->hull_plates;
+        uint16_t plates = x ? (uint16_t)(x->plates & 0x7F) : sy->hull_plates;
         uint16_t build_s = x ? x->build_s : sy->hull_build_s;
         if (alloy <= cur || alloy >= ALLOY_COUNT) {
             memcpy(p, "Best alloy already", 18);
@@ -3646,7 +3651,7 @@ void render_systems(uint8_t sel, uint8_t alloy, uint32_t now)
         text_center_wrap(world.sys_note, y + 9, C_ORANGE, 2);
 
     text("ENTER repair  2nd rebuild  DEL stop job", 4, 211, C_DIM);
-    text("+/- alloy   STAT part stats   MODE online/off", 4, 221, C_DIM);
+    text("+/- alloy   STAT part stats   MODE on/off", 4, 221, C_DIM);
     text("<> Cargo tab   WINDOW/CLEAR back", 4, 231, C_DIM);
     frame_end();
 }

@@ -1098,7 +1098,7 @@ static void update_map_chart(void)
         if (left == map.tactical) {
             map_page(!left);
         } else {
-            go_panel(left ? PANEL_PDA : PANEL_MISSIONS);
+            go_panel(left ? PANEL_PDA : (game_fitted(PART_QTEL) ? PANEL_TRANSPORT : PANEL_MISSIONS));
             return;
         }
     }
@@ -1200,10 +1200,10 @@ static void go_panel(uint8_t id)
     /* old PANEL_* id -> (class, sub) for the outgoing UI_ACK */
     static const uint8_t id_cls[] = {0, UI_CLASS_DOCK, UI_CLASS_CARGO,
                                      UI_CLASS_DOCK, UI_CLASS_CARGO, UI_CLASS_SENSORS,
-                                     UI_CLASS_CARGO};
+                                     UI_CLASS_CARGO, UI_CLASS_TRANSPORT};
     static const uint8_t id_sub[] = {0, UI_SUB_STATION, UI_SUB_HOLD,
                                      UI_SUB_SPACE, UI_SUB_MISSIONS, UI_SUB_SCAN,
-                                     UI_SUB_PDA};
+                                     UI_SUB_PDA, 0};
     state = ST_PANEL;
     panel_typing = false;
     if (id == PANEL_NONE) {
@@ -1254,12 +1254,28 @@ static void update_panel(uint32_t now)
             panel_text[panel_len++] = c;
             panel_text[panel_len] = '\0';
         }
+    } else if (panel_class == UI_CLASS_TRANSPORT &&
+               (input_pressed(7, kb_Left) || input_pressed(7, kb_Right))) {
+        bool left = input_pressed(7, kb_Left);
+        send_panel(PK_CLOSE, 0, NULL);
+        if (left) {
+            map_page(true);              /* left → Tactical */
+            state = ST_MAP;
+        } else {
+            go_panel(PANEL_MISSIONS);    /* right → Missions */
+        }
+        return;
     } else if (panel_class == UI_CLASS_CARGO && panel_sub != UI_SUB_HOLD &&
                (input_pressed(7, kb_Left) || input_pressed(7, kb_Right))) {
         bool left = input_pressed(7, kb_Left);
         send_panel(PK_CLOSE, 0, NULL);   /* (before the list has come, too) */
         if (left == (panel_sub == UI_SUB_PDA)) {     /* Missions <-> PDA */
             go_panel(left ? PANEL_MISSIONS : PANEL_PDA);
+            return;
+        }
+        /* Missions going left: Transport (if QTEL fitted) or Tactical */
+        if (left && panel_sub == UI_SUB_MISSIONS && game_fitted(PART_QTEL)) {
+            go_panel(PANEL_TRANSPORT);
             return;
         }
         map_page(left);                  /* Missions -> Tactical, PDA -> Sector */
@@ -1271,7 +1287,8 @@ static void update_panel(uint32_t now)
         send_panel(PK_STAT, pn->tab, NULL);
     } else if (input_pressed(6, kb_Clear) ||
                (panel_class == UI_CLASS_SENSORS && input_pressed(2, kb_Math)) ||
-               input_pressed(1, panel_class != UI_CLASS_CARGO ? kb_Yequ
+               (panel_class == UI_CLASS_TRANSPORT && input_pressed(1, kb_Graph)) ||
+               input_pressed(1, panel_class != UI_CLASS_CARGO && panel_class != UI_CLASS_TRANSPORT ? kb_Yequ
                                 : panel_sub != UI_SUB_HOLD ? kb_Graph : kb_Window)) {
         /* (the key that opened it closes it: [window] the hold, [graph] the missions and the PDA) */
         send_panel(PK_CLOSE, 0, NULL);
@@ -1334,6 +1351,8 @@ static void update_panel(uint32_t now)
             send_panel(PK_DEL, pn->tab, NULL);
         else if (input_pressed(1, kb_2nd))
             send_panel(PK_SECOND, pn->tab, NULL);
+        else if (input_pressed(2, kb_Alpha) && panel_class == UI_CLASS_TRANSPORT)
+            send_panel(PK_ALPHA, pn->tab, NULL);
     }
     if (!session_tick(now, 0, true, false))
         return;
@@ -1389,11 +1408,6 @@ static void update_systems(uint32_t now)
     }
     if (world.have_systems) {
         uint8_t n = (uint8_t)(sy->count + 1), sec = SYS_HULL, slot = 0, cur = sy->hull_alloy;
-        if (sy->flags & SYS_F_FIGHT) {
-            game_log(CHAN_SYSTEM, "Systems: not during a fight.");
-            go_play();
-            return;
-        }
         if (sys_sel >= n)
             sys_sel = (uint8_t)(n - 1);
         if (input_repeat(7, kb_Up) && sys_sel > 0) {
@@ -1416,33 +1430,24 @@ static void update_systems(uint32_t now)
             sys_alloy++;
         if (sys_alloy <= cur)        /* only a better alloy */
             sys_alloy = cur + 1 < ALLOY_COUNT ? (uint8_t)(cur + 1) : cur;
-        if (input_pressed(6, kb_Enter))
-            send_systems(SYS_OP_REPAIR, sec, slot, 0);
-        else if (input_pressed(1, kb_2nd) && sys_alloy > cur)    /* a part, or the frame */
-            send_systems(SYS_OP_BUILD, sec, slot, sys_alloy);
-        else if (input_pressed(1, kb_Del) && sy->job)
+        if (input_pressed(6, kb_Enter)) {
+            if (sy->flags & SYS_F_FIGHT)
+                game_log(CHAN_SYSTEM, "Cannot repair during combat.");
+            else
+                send_systems(SYS_OP_REPAIR, sec, slot, 0);
+        } else if (input_pressed(1, kb_2nd) && sys_alloy > cur) {
+            if (sy->flags & SYS_F_FIGHT)
+                game_log(CHAN_SYSTEM, "Cannot rebuild during combat.");
+            else
+                send_systems(SYS_OP_BUILD, sec, slot, sys_alloy);
+        } else if (input_pressed(1, kb_Del) && sy->job)
             send_systems(SYS_OP_STOP, 0, 0, 0);
         else if (input_pressed(4, kb_Stat) && sec != SYS_HULL) {
             go_part(sec, slot);
             return;
         } else if (input_pressed(1, kb_Mode) && sys_sel) {
-            /* cat index → SYS_* (0xFF: no power system for this cat) */
-            static const uint8_t cat_sys[11] = {
-                0xFF, 0xFF, 0xFF,
-                SYS_ENGINES,  /* 3: ENGINE */
-                SYS_RCS,      /* 4: MANEUVER */
-                SYS_WEAPONS,  /* 5: WEAPON */
-                0xFF,         /* 6: ARMOR */
-                SYS_COOLING,  /* 7: THERMAL */
-                0xFF,         /* 8: UTILITY */
-                SYS_SHIELDS,  /* 9: SHIELD */
-                SYS_SENSORS,  /* 10: SENSOR */
-            };
-            const part_t *p = game_part(sy->rows[sys_sel - 1].part);
-            if (p && p->cat < sizeof cat_sys && cat_sys[p->cat] != 0xFF) {
-                uint8_t sys = cat_sys[p->cat];
-                send_power(sys, power_level(sys) ? 0 : LEVEL_MAX);
-            }
+            bool offline = (sy->rows[sys_sel - 1].plates & 0x80) != 0;
+            send_systems(SYS_OP_POWER, sec, slot, offline ? 1 : 0);
         }
     }
     if ((uint32_t)(now - sys_polled) >= SYS_POLL_MS)
@@ -1487,9 +1492,12 @@ static void update_part(uint32_t now)
         if (input_repeat(7, kb_Down) && part_sel + 1 < n)
             part_sel++;
         if (input_pressed(6, kb_Enter) && n) {
-            if (part_sel < pt->nups)
-                send_systems(SYS_OP_UPGRADE, part_sec, part_slot, pt->ups[part_sel].stat);
-            else
+            if (part_sel < pt->nups) {
+                if (!(world.st.flags & STF_DOCKED))
+                    game_log(CHAN_SYSTEM, "Upgrades require docking.");
+                else
+                    send_systems(SYS_OP_UPGRADE, part_sec, part_slot, pt->ups[part_sel].stat);
+            } else
                 send_systems(SYS_OP_LOAD, part_sec, part_slot,
                              pt->muns[part_sel - pt->nups].item);
         }
