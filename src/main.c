@@ -489,8 +489,11 @@ static bool process_frames(uint32_t now)
         }
         case MSG_REJECT:
             end_session(false);
-            go_notice("REJECTED", proto_reject_reason(msg.u.reject.reason),
-                      msg.u.reject.text);
+            if (msg.u.reject.reason == REJECT_RESTARTING)
+                go_notice("SERVER RESTARTING", msg.u.reject.text, NULL);
+            else
+                go_notice("REJECTED", proto_reject_reason(msg.u.reject.reason),
+                          msg.u.reject.text);
             /* notice_line2 points into msg, which stays untouched until the
              * next session starts */
             return false;
@@ -567,10 +570,16 @@ static void update_handshake(uint32_t now)
         return;
     }
     if (welcomed && game_catalog_ready()) {
+        uint8_t buf[PROTO_ENC_MAX];
         state = ST_SHIPYARD;
         shipyard_enter();
+        if (world.welcome_flags & WELCOME_HAS_DESIGN) {
+            /* Returning pilot: skip the design screen and re-launch immediately */
+            send_frame(proto_enc_design(buf, 1, &world.saved), buf);
+            shipyard.launching = true;
+        }
         last_input_ms = last_ping_ms = last_rx_ms = now;
-        last_ctl = 0xFFFF; /* force an initial INPUT after launch */
+        last_ctl = 0xFFFF;
         return;
     }
 
