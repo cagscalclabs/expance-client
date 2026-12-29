@@ -2233,7 +2233,6 @@ void render_play(uint32_t now)
 #define SY_YARD_Y   181         /* the slot being added */
 #define SY_NOTE_Y   191         /* the server's answer: 3 lines */
 #define SY_KEYS_Y   221
-#define SYS_NOTE_MS 5000u       /* a workshop reply stays up this long */
 
 static const char *part_name(uint8_t id)
 {
@@ -2368,18 +2367,16 @@ static void sy_schematic(void)          /* nose up */
 
 /* One row of the list: its label and value, "< >" when selected (where
  * there is room for them). */
-static void sy_row(uint8_t row, int y, const char *label, const char *value, uint8_t color,
-                   uint32_t now)
+static void sy_row(uint8_t row, int y, const char *label, const char *value, uint8_t color)
 {
     if (row == shipyard.row && !shipyard.picking) {
-        uint8_t c = (now & 256) ? C_CYAN : C_DKCYAN;
         gfx_SetColor(C_DKBLUE);
         gfx_FillRectangle(SY_LIST_X - 3, y - 2, 320 - SY_LIST_X + 2, SY_ROW_H);
         gfx_SetColor(C_CYAN);
         gfx_Rectangle(SY_LIST_X - 3, y - 2, 320 - SY_LIST_X + 2, SY_ROW_H);
         if (SY_LIST_X + SY_VAL_X + (int)gfx_GetStringWidth(value) <= 294) {
-            text("<", 296, y, c);
-            text(">", 306, y, c);
+            text("<", 296, y, C_CYAN);
+            text(">", 306, y, C_CYAN);
         }
     }
     text(label, SY_LIST_X, y, C_GREY);
@@ -2439,7 +2436,7 @@ static void sy_details(const frame_t *f)
 
 /* ALPHA in a refit: which section gets a new slot, from the ship's SYSTEMS
  * (room per section, what it takes). In place of the list and the details. */
-static void sy_picker(uint32_t now)
+static void sy_picker(void)
 {
     const msg_systems_t *sy = &world.systems;
     char buf[32];
@@ -2455,7 +2452,7 @@ static void sy_picker(uint32_t now)
         if (s == shipyard.pick) {
             gfx_SetColor(C_DKBLUE);
             gfx_FillRectangle(SY_LIST_X - 3, y - 2, 320 - SY_LIST_X + 2, SY_ROW_H);
-            text(">", SY_LIST_X, y, (now & 256) ? C_CYAN : C_DKCYAN);
+            text(">", SY_LIST_X, y, C_CYAN);
         }
         text(section_names[s], SY_LIST_X + 10, y, room ? C_WHITE : C_DIM);
         text(!world.have_systems ? "..." : room ? "+1 slot" : "full", SY_LIST_X + 100, y,
@@ -2509,7 +2506,7 @@ void render_shipyard(uint32_t now)
 
     frame_begin();
     world.chart_valid = false;
-    draw_starfield(0x5A1Du, (int16_t)(now >> 4), 0, 240);
+    draw_starfield(0x5A1Du, 0, 0, 240);      /* (still: drifting, it had to be drawn all the time) */
 
     text("SHIPYARD", 4, 3, C_CYAN);
     /* wallet, and what launching this design would charge or refund */
@@ -2539,12 +2536,12 @@ void render_shipyard(uint32_t now)
     gfx_FillRectangle(SY_LIST_X - 4, SY_LIST_Y - 2, 320 - SY_LIST_X + 4,
                       SY_KEYS_Y - SY_LIST_Y);
     if (shipyard.picking) {
-        sy_picker(now);
+        sy_picker();
     } else {
         sy_row(SY_ROW_TEMPLATE, SY_LIST_Y, "Design",
                shipyard.tpl == 0xFF ? "(custom)" : world.templates[shipyard.tpl].name,
-               C_YELLOW, now);
-        sy_row(SY_ROW_FRAME, SY_LIST_Y + SY_ROW_H, "Hull", f ? f->name : "?", C_YELLOW, now);
+               C_YELLOW);
+        sy_row(SY_ROW_FRAME, SY_LIST_Y + SY_ROW_H, "Hull", f ? f->name : "?", C_YELLOW);
         /* the section: its name and armor (from the last DESIGN_RESULT) */
         p = buf;
         strcpy(p, section_names[s]);
@@ -2562,7 +2559,7 @@ void render_shipyard(uint32_t now)
             *fmt_uint(buf + 5, i + 1u, 1) = '\0';
             sy_row((uint8_t)(SY_ROW_SLOTS + i),
                    SY_SLOT_Y + i * (shipyard.design.n[s] > 4 ? SY_ROW_H - 2 : SY_ROW_H), buf, part_name(pid),
-                   pid ? C_WHITE : C_DIM, now);
+                   pid ? C_WHITE : C_DIM);
         }
         sy_details(f);
     }

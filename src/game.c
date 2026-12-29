@@ -581,8 +581,19 @@ static void apply_contacts(const msg_contacts_t *c)
     memcpy(world.contacts, c->entries, (size_t)c->count * CONTACT_BYTES);
 }
 
+/* (a function of its own: compared in place, gcc runs out of registers) */
+static __attribute__((noinline)) void news_if(bool have, const void *old, const void *new_,
+                                              size_t n)
+{
+    if (!have || memcmp(old, new_, n))
+        world.news |= NEWS_LOOK;
+}
+
 static void apply_status(const msg_status_t *s)
 {
+    news_if(true, &world.st.flags, &s->flags, sizeof s->flags);
+    news_if(true, &world.st.flags2, &s->flags2, sizeof s->flags2);
+    news_if(true, &world.credits, &s->credits, sizeof s->credits);
     world.st = *s;
     world.have_status = true;
     world.credits = s->credits;
@@ -636,6 +647,7 @@ void game_apply(const proto_msg_t *m, uint32_t now)
         world.result = m->u.result;
         world.have_result = true;
         world.credits = m->u.result.credits;
+        world.news |= NEWS_LOOK | NEWS_ANSWER;
         break;
     case MSG_ASSET_RESULT:
         if (!m->u.asset.ok)
@@ -648,10 +660,13 @@ void game_apply(const proto_msg_t *m, uint32_t now)
         apply_status(&m->u.status);
         break;
     case MSG_POWER:
+        news_if(world.have_power, &world.power, &m->u.power, sizeof world.power);
         world.power = m->u.power;
         world.have_power = true;
         break;
     case MSG_SYSTEMS:
+        world.news |= NEWS_ANSWER;
+        news_if(world.have_systems, &world.systems, &m->u.systems, sizeof world.systems);
         world.systems = m->u.systems;
         world.have_systems = true;
         if (m->u.systems.text[0]) {
@@ -660,6 +675,8 @@ void game_apply(const proto_msg_t *m, uint32_t now)
         }
         break;
     case MSG_PART:
+        world.news |= NEWS_ANSWER;
+        news_if(world.have_part, &world.part, &m->u.part, sizeof world.part);
         world.part = m->u.part;
         world.have_part = true;
         break;

@@ -24,6 +24,11 @@
 #define HIT_FLASH      12   /* frames a struck section stays highlighted */
 #define SCAN_CACHE     96   /* remembered sectors (2 LONGSCANs' worth) */
 
+#define SYS_NOTE_MS    5000u /* a workshop reply stays up this long */
+
+#define NEWS_LOOK      0x01 /* ship, part, power or design data changed */
+#define NEWS_ANSWER    0x02 /* a SYSTEMS, PART or DESIGN_RESULT came, changed or not */
+
 #define SCAN_KNOWN     0x01 /* LONGSCAN data received */
 #define SCAN_VISITED   0x02 /* the ship has been there */
 
@@ -91,6 +96,7 @@ typedef struct {
     bool     have_part;
     char     sys_note[SYSTEMS_TEXT_MAX + 1];   /* last non-empty SYSTEMS text */
     uint32_t sys_note_ms;
+    uint8_t  news;                /* NEWS_*: came since the screen last looked */
 
     /* autopilot course as last set by this client */
     bool     course_set;

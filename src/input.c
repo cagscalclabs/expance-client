@@ -1,12 +1,15 @@
 #include "input.h"
 #include "proto.h"
+#include "util.h"
 
-#define REPEAT_DELAY 10 /* frames before auto-repeat starts */
-#define REPEAT_RATE  3  /* frames between repeats */
+/* By the clock: a pass of the main loop takes 12 ms or 150, by the screen. */
+#define REPEAT_DELAY_MS 400u /* held this long: auto-repeat starts */
+#define REPEAT_RATE_MS  120u /* between repeats */
 
 static uint8_t cur[8];
 static uint8_t prev[8];
-static uint8_t hold_frames[8][8];
+static uint16_t repeat_at[8][8]; /* when a held key counts again (ms) */
+static uint8_t repeats[8];   /* keys that do in this scan */
 static uint8_t was[8];       /* what the last look (scan or sample) saw */
 static uint8_t struck[8];    /* went down since the last scan */
 
@@ -24,6 +27,7 @@ void input_sample(void)
 void input_scan(void)
 {
     uint8_t g, b;
+    uint16_t now = (uint16_t)now_ms();
 
     input_sample();
     for (g = 1; g < 8; g++) {
@@ -34,16 +38,18 @@ void input_scan(void)
         prev[g] = (uint8_t)(last & ~struck[g]);
         cur[g] = (uint8_t)(was[g] | struck[g]);
         struck[g] = 0;
-        /* An idle group already has zero counters. Use last, since a
-         * new press may have cleared prev. */
-        if (!(last | cur[g]))
+        repeats[g] = 0;
+        if (!cur[g])
             continue;
         for (b = 0; b < 8; b++) {
-            if (cur[g] & (1u << b)) {
-                if (hold_frames[g][b] < 255)
-                    hold_frames[g][b]++;
-            } else {
-                hold_frames[g][b] = 0;
+            uint8_t bit = (uint8_t)(1u << b);
+            if (!(cur[g] & bit))
+                continue;
+            if (!(prev[g] & bit)) {
+                repeat_at[g][b] = (uint16_t)(now + REPEAT_DELAY_MS);
+            } else if ((int16_t)(uint16_t)(now - repeat_at[g][b]) >= 0) {
+                repeats[g] |= bit;
+                repeat_at[g][b] = (uint16_t)(now + REPEAT_RATE_MS);
             }
         }
     }
@@ -61,15 +67,7 @@ bool input_pressed(uint8_t group, uint8_t mask)
 
 bool input_repeat(uint8_t group, uint8_t mask)
 {
-    uint8_t b = 0, h;
-    if (input_pressed(group, mask))
-        return true;
-    if (!(cur[group] & mask))
-        return false;
-    while (!(mask & (1u << b)))
-        b++;
-    h = hold_frames[group][b];
-    return h > REPEAT_DELAY && ((h - REPEAT_DELAY) % REPEAT_RATE) == 0;
+    return input_pressed(group, mask) || (repeats[group] & mask);
 }
 
 bool input_any_held(void)

@@ -700,9 +700,44 @@ static void send_systems(uint8_t op, uint8_t section, uint8_t slot, uint8_t allo
 
 #define SYS_POLL_MS 1000u       /* SYSTEMS asked for again (Systems, a refit) */
 static uint32_t sys_polled;
+static void poll_systems(uint8_t op, uint8_t section, uint8_t slot);
+
+/* Systems, a part, power and the shipyard: like a panel, drawn only when
+ * something on them changed, and after an order not before the server's
+ * answer is here (or ANSWER_MS are over). */
+#define ANSWER_MS 40u
+static bool screen_dirty, screen_asked;
+static uint32_t screen_asked_ms;
+
+/* look: what changes on the screen without a message (the selection, a
+ * blink, a reply that times out). */
+static bool screen_due(uint32_t look)
+{
+    static uint32_t drawn_look;
+    if (world.news & NEWS_ANSWER)
+        screen_asked = false;
+    if (world.news & NEWS_LOOK)
+        screen_dirty = true;
+    world.news = 0;
+    if (screen_asked && (uint32_t)(now_ms() - screen_asked_ms) < ANSWER_MS)
+        return false;                /* (keys are still read meanwhile) */
+    screen_asked = false;
+    if (!screen_dirty && look == drawn_look)
+        return false;
+    screen_dirty = false;
+    drawn_look = look;
+    return true;
+}
+
+static bool note_up(uint32_t now)
+{
+    return world.sys_note[0] && (uint32_t)(now - world.sys_note_ms) < SYS_NOTE_MS;
+}
 
 static void update_shipyard(uint32_t now)
 {
+    static shipyard_t drawn;
+    shipyard_t looks;
     uint8_t buf[PROTO_ENC_MAX];
     sy_action_t a = shipyard_update(now);
 
@@ -724,7 +759,7 @@ static void update_shipyard(uint32_t now)
     } else if (a == SY_SLOT_STOP) {
         send_systems(SYS_OP_STOP_SLOT, 0, 0, 0);
     } else if (shipyard.refit && (uint32_t)(now - sys_polled) >= SYS_POLL_MS) {
-        send_systems(SYS_OP_QUERY, 0, 0, 0);   /* the slot being added, kits, room */
+        poll_systems(SYS_OP_QUERY, 0, 0);      /* the slot being added, kits, room */
     }
     if (!session_tick(now, 0, false, false))
         return;
@@ -752,6 +787,16 @@ static void update_shipyard(uint32_t now)
         map.zoom = MAP_ZOOM_DEFAULT;
         return;
     }
+    looks = shipyard;
+    looks.dirty = false;             /* (not on the screen) */
+    looks.dirty_ms = 0;
+    if (memcmp(&looks, &drawn, sizeof drawn)) {
+        drawn = looks;
+        screen_dirty = true;
+    }
+    if (!screen_due((uint32_t)(note_up(now) | world.have_result << 1 | world.have_systems << 2 |
+                               (shipyard.launching && (now & 256)) << 3)))
+        return;
     render_shipyard(now);
 }
 
@@ -763,6 +808,7 @@ static void send_power(uint8_t system, uint8_t level)
     for (i = 0; i < world.power.n; i++)
         if (world.power.sys[i].system == system)
             world.power.sys[i].level = level;
+    screen_dirty = true;
 }
 
 static uint8_t power_level(uint8_t system)
@@ -1188,11 +1234,18 @@ static void update_map(uint32_t now)
 static uint8_t panel_class, panel_sub, panel_sel, panel_len, panel_mode;
 static bool panel_typing;
 static char panel_text[UI_TEXT_MAX + 1];
+/* Drawing a panel takes most of a pass, and keys wait for it: it is drawn only
+ * when something on it changed, and after a key not before the server's answer
+ * is here (or ANSWER_MS are over), so once for both. */
+static bool panel_dirty, panel_asked;
+static uint32_t panel_asked_ms;
 
 static void send_panel(uint8_t key, uint8_t tab, const char *text)
 {
     uint8_t buf[PROTO_ENC_MAX];
     send_frame(proto_enc_ui_ack(buf, panel_class, panel_sub, tab, panel_sel, key, text), buf);
+    panel_asked = true;
+    panel_asked_ms = now_ms();
 }
 
 /* id: open it (PANEL_NONE: show the one that just came from the server) */
@@ -1207,6 +1260,8 @@ static void go_panel(uint8_t id)
                                      UI_SUB_PDA, 0};
     state = ST_PANEL;
     panel_typing = false;
+    panel_dirty = true;
+    panel_asked = false;
     if (id == PANEL_NONE) {
         panel_class = world.ui.class_;
         panel_sub   = world.ui.sub;
@@ -1225,17 +1280,30 @@ static const panel_row_t *panel_row(uint8_t i)
     return i >= pn->first && i < pn->first + pn->nrows ? &pn->rows[i - pn->first] : NULL;
 }
 
-static void update_panel(uint32_t now)
+/* What came from the server since the last look. False: it opened the shipyard. */
+static bool panel_take(void)
 {
-    const msg_ui_t *pn = &world.ui;
     if (world.panel_new) {
         world.panel_new = false;
-        panel_sel = pn->sel;
-        if (pn->flags & UI_F_REFIT) {
+        panel_sel = world.ui.sel;
+        panel_dirty = true;
+        panel_asked = false;
+        if (world.ui.flags & UI_F_REFIT) {
             go_refit();
-            return;
+            return false;
         }
     }
+    return true;
+}
+
+static void update_panel(uint32_t now)
+{
+    static uint8_t drawn_sel, drawn_len;
+    static bool drawn_typing, drawn_blink;
+    const msg_ui_t *pn = &world.ui;
+    bool blink;
+    if (!panel_take())
+        return;
     if (panel_typing) {              /* a line for a text row (a name, a callsign) */
         char c;
         if (input_pressed(6, kb_Clear)) {
@@ -1363,6 +1431,20 @@ static void update_panel(uint32_t now)
         return;
     }
     game_age_effects();
+    if (!panel_take())
+        return;
+    if (panel_asked && (uint32_t)(now_ms() - panel_asked_ms) < ANSWER_MS)
+        return;                      /* (keys are still read meanwhile) */
+    panel_asked = false;
+    blink = panel_typing && (now & 512);     /* the cursor */
+    if (!panel_dirty && panel_sel == drawn_sel && panel_typing == drawn_typing &&
+        panel_len == drawn_len && blink == drawn_blink)
+        return;
+    panel_dirty = false;
+    drawn_sel = panel_sel;
+    drawn_typing = panel_typing;
+    drawn_len = panel_len;
+    drawn_blink = blink;
     render_panel(panel_sel, panel_typing ? panel_text : NULL, now);
 }
 
@@ -1375,6 +1457,18 @@ static void send_systems(uint8_t op, uint8_t section, uint8_t slot, uint8_t allo
     uint8_t buf[PROTO_ENC_MAX];
     send_frame(proto_enc_systems_op(buf, op, section, slot, alloy), buf);
     sys_polled = now_ms();
+    screen_asked = true;
+    screen_asked_ms = sys_polled;
+}
+
+/* Asked again in the background: nothing on the screen waits for it. */
+static void poll_systems(uint8_t op, uint8_t section, uint8_t slot)
+{
+    bool asked = screen_asked;
+    uint32_t ms = screen_asked_ms;
+    send_systems(op, section, slot, 0);
+    screen_asked = asked;
+    screen_asked_ms = ms;
 }
 
 static void go_systems(void)
@@ -1452,10 +1546,13 @@ static void update_systems(uint32_t now)
         }
     }
     if ((uint32_t)(now - sys_polled) >= SYS_POLL_MS)
-        send_systems(SYS_OP_QUERY, 0, 0, 0);
+        poll_systems(SYS_OP_QUERY, 0, 0);
     if (!session_tick(now, 0, true, false))
         return;
     game_age_effects();
+    if (!screen_due(sys_sel | (uint32_t)sys_alloy << 8 | (uint32_t)note_up(now) << 16 |
+                    (uint32_t)world.have_systems << 17))
+        return;
     render_systems(sys_sel, sys_alloy, now);
 }
 
@@ -1504,7 +1601,7 @@ static void update_part(uint32_t now)
         }
     }
     if ((uint32_t)(now - sys_polled) >= PART_POLL_MS)
-        send_systems(SYS_OP_PART, part_sec, part_slot, 0);
+        poll_systems(SYS_OP_PART, part_sec, part_slot);
     if (!session_tick(now, 0, true, false))
         return;
     if (world.st.flags & STF_DESTROYED) {
@@ -1512,6 +1609,8 @@ static void update_part(uint32_t now)
         return;
     }
     game_age_effects();
+    if (!screen_due(part_sel | (uint32_t)world.have_part << 8))
+        return;
     render_part(part_sel, now);
 }
 
@@ -1547,6 +1646,10 @@ static void update_power(uint32_t now)
     if (!session_tick(now, 0, true, false))
         return;
     game_age_effects();
+    if (!screen_due(power_sel |
+                    (uint32_t)(((world.st.flags2 & STF2_BLACKOUT) ||
+                                (world.st.flags & STF_BROWNOUT)) && (now & 512)) << 8))
+        return;                      /* (the warnings blink) */
     render_power(power_sel, now);
 }
 
@@ -1718,10 +1821,15 @@ int main(void)
         input_scan();
         if (state == ST_PLAY && last_state != ST_PLAY)
             ctl_masked = 0xFFFFu;    /* keys held over from another screen */
+        if (state == ST_PANEL && last_state != ST_PANEL)
+            panel_dirty = true;      /* something else is on the display */
+        if (state != last_state)
+            screen_dirty = true;
         last_state = state;
         if (popup_pending && in_session(state)) {
             popup_pending = false;
             popup_back = state;
+            panel_dirty = screen_dirty = true;
             state = ST_POPUP;
         }
         switch (state) {
