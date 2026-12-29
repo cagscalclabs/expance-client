@@ -1113,11 +1113,11 @@ static void draw_sections(int x, int y, uint32_t now)
 #define RING_CUT 12
 
 /* Its colour (edge: the bright outer line): electric blue, yellow, orange,
- * red; down: a dim line only. */
+ * red; down: a dim line only; over 100 % (it heats its section): cyan and white. */
 static uint8_t shield_color(uint8_t s, uint8_t *edge)
 {
-    uint8_t c = s > 66 ? C_BLUE : s > 40 ? C_YELLOW : s > 20 ? C_ORANGE : s ? C_RED : C_PANEL;
-    *edge = c == C_BLUE ? C_CYAN : s ? c : C_DIM;
+    uint8_t c = s > 100 ? C_CYAN : s > 66 ? C_BLUE : s > 40 ? C_YELLOW : s > 20 ? C_ORANGE : s ? C_RED : C_PANEL;
+    *edge = c == C_CYAN ? C_WHITE : c == C_BLUE ? C_CYAN : s ? c : C_DIM;
     return c;
 }
 

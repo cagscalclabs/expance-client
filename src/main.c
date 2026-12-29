@@ -499,6 +499,7 @@ static bool process_frames(uint32_t now)
             return false;
         case MSG_SPRITE:
             sprites_receive(&msg.u.sprite);
+            net_pump();  /* AppVar I/O can be slow; keep lwIP timers fed */
             break;
         case MSG_PALETTE:
             render_set_palette(msg.u.palette.first, msg.u.palette.count,
@@ -884,10 +885,10 @@ static void update_play(uint32_t now)
         send_action(ACT_ENGAGE);
     if (input_pressed(3, kb_Apps))       /* one target, or several */
         send_action(ACT_MULTI_TARGET);
-    if (input_pressed(4, kb_LParen))     /* shields: all sides alike, or to those hit */
+    if (input_pressed(4, kb_LParen))     /* shields: all sides alike, or facing the targets */
         send_action(ACT_SHIELDS_EQUAL);
     if (input_pressed(5, kb_RParen))
-        send_action(ACT_SHIELDS_HIT);
+        send_action(ACT_SHIELDS_FACE);
     if (input_pressed(3, kb_1))          /* combat modes (kept; used while engaged) */
         send_action(ACT_MODE_ATK_Z80);
     if (input_pressed(4, kb_2))

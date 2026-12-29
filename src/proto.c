@@ -248,7 +248,7 @@ DECODER dec_status(reader_t *r, msg_status_t *m)
     for (i = 0; i < NSECT; i++) {
         m->shield[i] = rd_u8(r);
         if (m->shield[i] != SHIELDS_NONE)
-            m->shield[i] = clamp100(m->shield[i]);
+            m->shield[i] = m->shield[i] > 200 ? 200 : m->shield[i];   /* over 100: overcharged */
     }
     m->gas = rd_u8(r);
     m->multi = rd_u8(r);

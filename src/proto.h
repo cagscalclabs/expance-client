@@ -99,7 +99,7 @@
 #define ACT_INTERPOSE      16  /* map [alpha]: the QI Drive jumps to the course (1.27) */
 #define ACT_MULTI_TARGET   17  /* [apps]: lock one ship, or as many as the sensors keep (1.32) */
 #define ACT_SHIELDS_EQUAL  18  /* [(]: share the shields' charge between the sides (1.33) */
-#define ACT_SHIELDS_HIT    19  /* [)]: ... or send it to those under attack */
+#define ACT_SHIELDS_FACE   19  /* [)]: ... or keep it on those facing the locked ships */
 #define PART_QI_DRIVE      30
 #define PART_QTEL          39   /* quantum teleporter (1.37) */
 
