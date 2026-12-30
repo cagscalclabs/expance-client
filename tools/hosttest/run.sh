@@ -8,7 +8,8 @@
 #  2. decode the client's encoder output with the server's protocol module
 #  3. the save file (EXPSAVE) and saved sign-in (EXPAxxxx) encoders/parsers
 #  4. turn prediction (game.c) against a simulated server with network jitter
-#  5. the lwIP heap margin of the last build (tools/check_heap.sh)
+#  5. the asset pack maker (tools/mkship.py), if numpy and Pillow are there
+#  6. the lwIP heap margin of the last build (tools/check_heap.sh)
 set -e
 cd "$(dirname "$0")"
 cc -std=c99 -Wall -Wextra -g -fsanitize=address,undefined -Istub -I../../src -o /tmp/expance_proto_check proto_check.c \
@@ -31,6 +32,9 @@ cc -std=c99 -Wall -Wextra -DEXPANCE_HOST_TEST -Istub -I../../src -o /tmp/expance
 cc -std=c99 -Wall -Wextra -g -fsanitize=address,undefined -Istub -I../../src -o /tmp/expance_pred_check \
     pred_check.c ../../src/game.c ../../src/proto.c -lm
 /tmp/expance_pred_check
+
+if python3 -c "import numpy, PIL" 2>/dev/null; then python3 check_mkship.py
+else echo "mkship: skipped (needs numpy and Pillow)"; fi
 
 # lwIP heap floor vs. the release build's .bss (skipped if not built)
 if [ -f ../../bin/EXPANCE.map ]; then ../check_heap.sh ../../bin/EXPANCE.map; fi

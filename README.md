@@ -160,7 +160,30 @@ server after WELCOME (in 1 KB chunks), and the server does the rendering:
 - **Palette** (tag 7): up to 236 RGB colours that replace the art palette
   (entries 20 and up) in your own view. The server answers with PALETTE.
 
-`tools/mkassets.py` builds a test pack (a solid interceptor mesh and a
+### Making your own (`tools/mkship.py`)
+
+`tools/mkship.py` makes the pack from your own files. It needs Python 3.9 or
+newer with numpy and Pillow (`python3 -m pip install numpy pillow`).
+
+```
+python3 tools/mkship.py ship.obj --preview ship.png                 # a 3D model
+python3 tools/mkship.py --top t.png --side s.png --front f.png      # pictures of it
+python3 tools/mkship.py --flat ship.png --palette mine.gpl          # one flat picture
+python3 tools/mkship.py --check EXPASSET.8xv                        # what is in a pack
+```
+
+- **Models**: `.obj`, `.stl`, `.glb`, `.gltf`. The game draws at most 64 points
+  and 96 triangles; anything bigger is simplified to fit.
+- **Pictures**: 16 to 1024 pixels a side, with a transparent or plain
+  background. The ship is carved out of the outlines as a solid mesh.
+- **Palette**: `.gpl`, `.pal` (JASC), `.act`, `.hex`, `.txt` or `.png`, up to 236
+  colours, for your own view. A solid ship's faces use the 20 fixed colours;
+  `--color glass=blue` picks one for a material.
+
+It writes `EXPASSET.8xv`, to send to the calculator, and `--preview` draws the
+result first. `--help` has the details.
+
+`tools/mkassets.py` builds the test pack (a solid interceptor mesh and a
 64-colour palette) into `assets/EXPASSET.8xv`.
 
 **Who sees a pack.** Your custom ship is shown to the other players near
@@ -230,6 +253,8 @@ tools/hosttest/run.sh     host build of proto.c: decode simulated server streams
 tools/hosttest/gen_blit_vectors.py, tools/blittest/
                           on-calculator self-test of sprite_blit.s against a
                           Python reference (see tools/blittest/makefile)
+tools/mkship.py           makes a pack from a player's model, pictures and palette
+tools/hosttest/check_mkship.py   tests it (run.sh runs it if numpy and Pillow are there)
 tools/mkassets.py         builds the test asset pack assets/EXPASSET.8xv
 tools/mksplash.py         builds the title screen's nebula and black hole
                           (src/splash_art.c/.h) from the website's backdrop
