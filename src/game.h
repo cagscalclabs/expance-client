@@ -27,6 +27,7 @@
 #define SYS_NOTE_MS    5000u /* a workshop reply stays up this long */
 
 #define NEWS_LOOK      0x01 /* ship, part, power or design data changed */
+#define NEWS_POWER     0x04 /* a POWER came, changed or not */
 #define NEWS_ANSWER    0x02 /* a SYSTEMS, PART or DESIGN_RESULT came, changed or not */
 
 #define SCAN_KNOWN     0x01 /* LONGSCAN data received */
@@ -89,7 +90,7 @@ typedef struct {
     msg_ui_t ui;                  /* last MSG_UI (station screens, the hold) */
     bool     have_panel;
     msg_hint_t hint;             /* what the mission needs next */
-    bool     panel_new;           /* a MSG_UI came since the screen last looked */
+    uint8_t  panel_new;           /* UIs that came since the screen last looked */
     msg_systems_t systems;        /* last SYSTEMS (alloys, health, workshop job) */
     bool     have_systems;
     msg_part_t part;              /* last PART (one part's stats) */

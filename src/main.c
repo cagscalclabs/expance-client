@@ -805,6 +805,28 @@ static void update_shipyard(uint32_t now)
     render_shipyard(now);
 }
 
+/* Levels set here that no POWER has confirmed yet: one sent before the server
+ * heard of them must not put the old level back. */
+#define POWER_LOST_MS 1500u
+static uint8_t power_want[NSYSTEMS]; /* level + 1, 0: none */
+static uint32_t power_want_ms;
+
+static void power_keep(void)
+{
+    uint8_t i;
+    if ((uint32_t)(now_ms() - power_want_ms) >= POWER_LOST_MS)
+        memset(power_want, 0, sizeof power_want);
+    for (i = 0; i < world.power.n; i++) {
+        wire_system_t *s = &world.power.sys[i];
+        if (s->system >= NSYSTEMS || !power_want[s->system])
+            continue;
+        if (s->level + 1 == power_want[s->system])
+            power_want[s->system] = 0;
+        else
+            s->level = (uint8_t)(power_want[s->system] - 1);
+    }
+}
+
 static void send_power(uint8_t system, uint8_t level)
 {
     uint8_t buf[PROTO_ENC_MAX], i;
@@ -813,6 +835,9 @@ static void send_power(uint8_t system, uint8_t level)
     for (i = 0; i < world.power.n; i++)
         if (world.power.sys[i].system == system)
             world.power.sys[i].level = level;
+    if (system < NSYSTEMS)
+        power_want[system] = (uint8_t)(level + 1);
+    power_want_ms = now_ms();
     screen_dirty = true;
 }
 
@@ -1247,13 +1272,41 @@ static char panel_text[UI_TEXT_MAX + 1];
  * is here (or ANSWER_MS are over), so once for both. */
 static bool panel_dirty, panel_asked;
 static uint32_t panel_asked_ms;
+/* The cursor is this side's: it moves at once, however far away the server is.
+ * An answer still under way when it moved on says where it was, so a UI places
+ * the cursor only when nothing more is to come. One SELECT is out at a time;
+ * where the cursor has got to by its answer goes in the next. */
+#define PANEL_LOST_MS 1500u          /* no answer by then: none will come */
+static uint8_t panel_waits;          /* answers to come */
+static bool panel_moved;             /* the server has not been told of the cursor's row */
+/* The server also sends a list that changed by itself. That is no answer: it
+ * may have left before the key got there. The answer to a key that stays on
+ * its row names that row; ROW_ANY when one that may move the cursor is out. */
+#define ROW_ANY 0xFFu
+static uint8_t panel_row_due;
 
 static void send_panel(uint8_t key, uint8_t tab, const char *text)
 {
     uint8_t buf[PROTO_ENC_MAX];
     send_frame(proto_enc_ui_ack(buf, panel_class, panel_sub, tab, panel_sel, key, text), buf);
-    panel_asked = true;
+    if ((key != PK_SELECT && key != PK_ADD && key != PK_SUB) ||
+        (panel_waits && panel_row_due != panel_sel))
+        panel_row_due = ROW_ANY;
+    else
+        panel_row_due = panel_sel;
+    panel_asked = key != PK_SELECT;
     panel_asked_ms = now_ms();
+    panel_moved = false;             /* (every key says the row) */
+    if (key != PK_CLOSE)
+        panel_waits++;
+}
+
+static void panel_select(void)
+{
+    if (panel_waits)
+        panel_moved = true;
+    else
+        send_panel(PK_SELECT, world.ui.tab, NULL);
 }
 
 /* id: open it (PANEL_NONE: show the one that just came from the server) */
@@ -1270,6 +1323,8 @@ static void go_panel(uint8_t id)
     panel_typing = false;
     panel_dirty = true;
     panel_asked = false;
+    panel_waits = 0;
+    panel_moved = false;
     if (id == PANEL_NONE) {
         panel_class = world.ui.class_;
         panel_sub   = world.ui.sub;
@@ -1292,9 +1347,18 @@ static const panel_row_t *panel_row(uint8_t i)
 /* What came from the server since the last look. False: it opened the shipyard. */
 static bool panel_take(void)
 {
+    if (panel_waits && (uint32_t)(now_ms() - panel_asked_ms) >= PANEL_LOST_MS)
+        panel_waits = 0;
     if (world.panel_new) {
-        world.panel_new = false;
-        panel_sel = world.ui.sel;
+        const panel_row_t *due = panel_row(panel_row_due);
+        /* (a heading, or past the end: the server takes the nearest row) */
+        bool answer = panel_row_due == ROW_ANY || world.ui.sel == panel_row_due ||
+                      panel_row_due >= world.ui.total || (due && (due->flags & PROW_HEAD));
+        if (panel_waits && answer)
+            panel_waits = panel_waits > world.panel_new ? (uint8_t)(panel_waits - world.panel_new) : 0;
+        world.panel_new = 0;
+        if (!panel_waits && !panel_moved)
+            panel_sel = world.ui.sel;
         panel_dirty = true;
         panel_asked = false;
         if (world.ui.flags & UI_F_REFIT) {
@@ -1302,6 +1366,8 @@ static bool panel_take(void)
             return false;
         }
     }
+    if (panel_moved && !panel_waits)
+        send_panel(PK_SELECT, world.ui.tab, NULL);
     return true;
 }
 
@@ -1411,7 +1477,7 @@ static void update_panel(uint32_t now)
             r = panel_row(i);
             if (i != panel_sel && !(r && (r->flags & PROW_HEAD))) {
                 panel_sel = i;
-                send_panel(PK_SELECT, pn->tab, NULL);
+                panel_select();
             }
         }
         r = panel_row(panel_sel);
@@ -1448,6 +1514,8 @@ static void update_panel(uint32_t now)
     if (panel_asked && (uint32_t)(now_ms() - panel_asked_ms) < ANSWER_MS)
         return;                      /* (keys are still read meanwhile) */
     panel_asked = false;
+    if (world.have_panel && panel_waits && panel_sel < pn->total && !panel_row(panel_sel))
+        return;                      /* scrolled past the rows that are here: more are coming */
     blink = panel_typing && (now & 512);     /* the cursor */
     if (!panel_dirty && panel_sel == drawn_sel && panel_typing == drawn_typing &&
         panel_len == drawn_len && blink == drawn_blink)
@@ -1657,6 +1725,8 @@ static void update_power(uint32_t now)
         send_action(ACT_ALL_STOP);
     if (!session_tick(now, 0, true, false))
         return;
+    if (world.news & NEWS_POWER)
+        power_keep();
     game_age_effects();
     if (!screen_due(power_sel |
                     (uint32_t)(((world.st.flags2 & STF2_BLACKOUT) ||

@@ -664,6 +664,7 @@ void game_apply(const proto_msg_t *m, uint32_t now)
         news_if(world.have_power, &world.power, &m->u.power, sizeof world.power);
         world.power = m->u.power;
         world.have_power = true;
+        world.news |= NEWS_POWER;
         break;
     case MSG_SYSTEMS:
         world.news |= NEWS_ANSWER;
@@ -684,7 +685,7 @@ void game_apply(const proto_msg_t *m, uint32_t now)
     case MSG_UI:
         world.ui = m->u.ui;
         world.have_panel = true;
-        world.panel_new = true;
+        world.panel_new++;
         break;
     case MSG_PANEL:
         /* legacy: map msg_panel_t into msg_ui_t for old server compat */
@@ -722,7 +723,7 @@ void game_apply(const proto_msg_t *m, uint32_t now)
         memcpy(world.ui.note,   m->u.panel.note,   sizeof world.ui.note);
         memcpy(world.ui.keys,   m->u.panel.keys,   sizeof world.ui.keys);
         world.have_panel = true;
-        world.panel_new = true;
+        world.panel_new++;
         break;
     case MSG_HINT:
         world.hint = m->u.hint;

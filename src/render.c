@@ -3370,6 +3370,7 @@ void render_power(uint8_t sel, uint32_t now)
 /* ---- PANEL screens: the station's tabs, the hold, founding a station -- */
 
 #define PN_ROWS 10           /* rows shown (the server sends a window of them) */
+#define PN_EDGE 2            /* rows kept in sight past the cursor */
 #define PN_Y    54
 #define PN_H    11
 
@@ -3417,6 +3418,8 @@ static void panel_lines(const char *s, int y, uint8_t col)
     }
 }
 
+static uint8_t panel_top;            /* the list's row at the top of the screen */
+
 void render_panel(uint8_t sel, const char *typing, uint32_t now)
 {
     const msg_ui_t *pn = &world.ui;
@@ -3451,16 +3454,20 @@ void render_panel(uint8_t sel, const char *typing, uint32_t now)
     text(pn->info, 4, 32, C_GREY);
     panel_cells(pn, pn->heads, 4, 43, C_DIM);
 
-    /* the rows: a window of the server's window, keeping sel in view */
+    /* the rows: a window of the server's window. It moves only when sel comes
+     * near its edge, so the same rows stay put when the server's window moves. */
     top = 0;
-    if (sel >= pn->first && sel < pn->first + pn->nrows) {
-        uint8_t at = (uint8_t)(sel - pn->first);
-        top = at > PN_ROWS / 2 ? (uint8_t)(at - PN_ROWS / 2) : 0;
-        if (pn->nrows <= PN_ROWS)
-            top = 0;                         /* (all of them fit) */
-        else if (top > pn->nrows - PN_ROWS)
-            top = (uint8_t)(pn->nrows - PN_ROWS);
+    if (sel >= pn->first && sel < pn->first + pn->nrows && pn->nrows > PN_ROWS) {
+        int at = sel - pn->first, t = (int)panel_top - pn->first;
+        if (t < at + PN_EDGE + 1 - PN_ROWS)
+            t = at + PN_EDGE + 1 - PN_ROWS;
+        if (t > at - PN_EDGE)
+            t = at - PN_EDGE;
+        if (t > pn->nrows - PN_ROWS)
+            t = pn->nrows - PN_ROWS;
+        top = t > 0 ? (uint8_t)t : 0;
     }
+    panel_top = (uint8_t)(pn->first + top);
     for (i = top; i < pn->nrows && i < top + PN_ROWS; i++) {
         const panel_row_t *r = &pn->rows[i];
         bool on = (uint8_t)(pn->first + i) == sel;
