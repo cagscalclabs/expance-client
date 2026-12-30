@@ -1302,6 +1302,19 @@ static uint8_t lock_color(uint16_t id)
     return 0;
 }
 
+/* Three more colours for the kinds of ship on the charts. They borrow entries
+ * of the glow, which only the flight view uses and sets every frame. */
+#define C_PILOT   145     /* a pilot */
+#define C_FRIEND  173     /* an ally: a lighter green */
+#define C_FOE     201     /* a pilot who attacked you: not an enemy's red */
+
+static void contact_palette(void)
+{
+    gfx_palette[C_PILOT] = gfx_RGBTo1555(200, 160, 255);
+    gfx_palette[C_FRIEND] = gfx_RGBTo1555(176, 255, 168);
+    gfx_palette[C_FOE] = gfx_RGBTo1555(255, 128, 128);
+}
+
 /* Radar: forward is up, rx right; elevation drawn as a stem. */
 static void draw_radar(int cx, int cy, uint8_t r)
 {
@@ -1326,9 +1339,10 @@ static void draw_radar(int cx, int cy, uint8_t r)
         /* stay inside the radar's box (a radar-only redraw clears just that) */
         if (py + stem < cy - (int)r) stem = cy - (int)r - py;
         if (py + stem > cy + (int)r) stem = cy + (int)r - py;
-        uint8_t col = kind == CK_HOSTILE ? C_RED : kind == CK_ROCKET ? C_ORANGE
+        uint8_t col = kind == CK_HOSTILE || kind == CK_FOE ? C_RED : kind == CK_ROCKET ? C_ORANGE
                     : kind == CK_STATION || kind == CK_STARBASE ? C_CYAN
-                    : kind == CK_CACHE ? C_YELLOW : kind == CK_NEUTRAL ? C_GREY : C_GREEN;
+                    : kind == CK_CACHE ? C_YELLOW : kind == CK_NEUTRAL ? C_GREY
+                    : kind == CK_PLAYER ? C_PURPLE : C_GREEN;
         if (proto_u32(c + 6) > RADAR_RANGE_M && kind != CK_STATION) {
             /* beyond the radar: a pixel on the rim, which way to look */
             gfx_SetColor(col);
@@ -2803,12 +2817,14 @@ static uint8_t contact_color(uint8_t kind)
 {
     return kind == CK_HOSTILE ? C_RED : kind == CK_ROCKET ? C_ORANGE
          : kind == CK_CACHE ? C_YELLOW : kind == CK_NEUTRAL ? C_WHITE
-         : kind == CK_STARBASE ? C_CYAN : C_GREEN;
+         : kind == CK_STARBASE ? C_CYAN : kind == CK_FRIEND ? C_FRIEND
+         : kind == CK_FOE ? C_FOE : C_PILOT;
 }
 
 static bool is_ship(uint8_t kind)
 {
-    return kind == CK_PLAYER || kind == CK_HOSTILE || kind == CK_NEUTRAL || kind == CK_STARBASE;
+    return kind == CK_PLAYER || kind == CK_HOSTILE || kind == CK_NEUTRAL || kind == CK_STARBASE ||
+           kind == CK_FRIEND || kind == CK_FOE;
 }
 
 uint8_t map_ships(uint8_t *idx)
@@ -2933,7 +2949,7 @@ static void map_footer(void)
 static const char *contact_label(uint8_t kind)
 {
     return kind == CK_HOSTILE ? "Enemy" : kind == CK_NEUTRAL ? "Neutral"
-         : kind == CK_STARBASE ? "Station" : "Ally";
+         : kind == CK_STARBASE ? "Station" : kind == CK_FRIEND ? "Ally" : "Player";
 }
 
 /* Tactical: the ships on sensors, nearest first. */
@@ -3222,6 +3238,7 @@ static void render_galaxy(const map_view_t *mv, uint32_t now)
 void render_map(const map_view_t *mv, uint32_t now)
 {
     frame_begin();
+    contact_palette();
     chart_prepare(mv);
     if (mv->mode == MAP_GALAXY)
         render_galaxy(mv, now);

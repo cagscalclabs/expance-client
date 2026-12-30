@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        39
+#define PROTO_MINOR        40
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -178,6 +178,8 @@
 #define CK_STATION         6
 #define CK_CACHE           7   /* credits left by a destroyed Vex: fly through */
 #define CK_STARBASE        8   /* a player's station (targetable) */
+#define CK_FRIEND          9   /* an ally: a member of your station, a treaty's ship (1.40) */
+#define CK_FOE             10  /* a pilot who attacked you lately (1.40) */
 
 /* STATUS flags */
 #define STF_WARPING        0x01
@@ -428,6 +430,7 @@ typedef struct {
 #define CHAT_MAX           64
 #define CHAT_F_WEB         0x01
 #define CHAT_F_OWN         0x02   /* this client's own line, echoed */
+#define CHAT_F_NOTE        0x04   /* said of them, not by them: "KAI signed in" (1.40) */
 typedef struct {
     uint8_t flags;
     char    from[PROTO_NAME_MAX + 1];

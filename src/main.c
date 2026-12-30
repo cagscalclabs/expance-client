@@ -1359,9 +1359,12 @@ static void update_panel(uint32_t now)
         map_page(left);                  /* Missions -> Tactical, PDA -> Sector */
         state = ST_MAP;
         return;
-    } else if (world.have_panel && panel_class == UI_CLASS_DOCK && panel_sub != UI_SUB_SPACE &&
-               (input_pressed(4, kb_Stat) ||
-                ((pn->flags & UI_F_BACK) && input_pressed(6, kb_Clear)))) {
+    } else if (world.have_panel &&
+               ((panel_class == UI_CLASS_DOCK && panel_sub != UI_SUB_SPACE &&
+                 input_pressed(4, kb_Stat)) ||
+                (((panel_class == UI_CLASS_DOCK && panel_sub != UI_SUB_SPACE) ||
+                  panel_class == UI_CLASS_TRANSPORT) &&
+                 (pn->flags & UI_F_BACK) && input_pressed(6, kb_Clear)))) {
         send_panel(PK_STAT, pn->tab, NULL);
     } else if (input_pressed(6, kb_Clear) ||
                (panel_class == UI_CLASS_SENSORS && input_pressed(2, kb_Math)) ||

@@ -104,12 +104,13 @@ void game_log_chat(const char *from, const char *text, uint8_t flags)
     if (t > CHAT_MAX)
         t = CHAT_MAX;
     memcpy(line, from, n);
-    line[n] = ':';
-    line[n + 1] = ' ';
-    memcpy(line + n + 2, text, t);
-    line[n + 2 + t] = '\0';
+    if (!(flags & CHAT_F_NOTE))          /* "KAI: hello", but "KAI signed in" */
+        line[n++] = ':';
+    line[n] = ' ';
+    memcpy(line + n + 1, text, t);
+    line[n + 1 + t] = '\0';
     log_text((flags & CHAT_F_OWN) ? LOG_CHAT_OWN : (flags & CHAT_F_WEB) ? LOG_CHAT_WEB : LOG_CHAT,
-             line, (uint8_t)(n + 1));
+             line, (uint8_t)n);
 }
 
 /* ---- lookups -------------------------------------------------------- */
