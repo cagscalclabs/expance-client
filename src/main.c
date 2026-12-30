@@ -941,6 +941,8 @@ static void update_play(uint32_t now)
         send_action(ACT_SHIELDS_EQUAL);
     if (input_pressed(5, kb_RParen))
         send_action(ACT_SHIELDS_FACE);
+    if (input_pressed(4, kb_DecPnt))     /* lasers against incoming rounds */
+        send_action(ACT_POINT_DEFENSE);
     if (input_pressed(3, kb_1))          /* combat modes (kept; used while engaged) */
         send_action(ACT_MODE_ATK_Z80);
     if (input_pressed(4, kb_2))
