@@ -33,9 +33,6 @@ try:
 except ImportError as e:
     sys.exit(f"mkship.py needs numpy and Pillow ({e}).\nInstall them with:  python3 -m pip install numpy pillow")
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import mkassets as A  # noqa: E402  (the pack format's encoders and limits)
-
 EPILOG = """\
 3D MODELS
   The game draws at most 64 points and 96 triangles, so a bigger model is
@@ -95,6 +92,120 @@ Players near you see your ship. Only use models and pictures that you have the
 right to use and share.
 """
 
+# --------------------------------------------------------------------------- the pack format
+# Layout (PROTOCOL.md, "Asset packs"):
+#     "ExpanCEASSETS" then TLV entries {u8 tag, u16 len LE, value}
+#     value[0] = 1 wireframe: u8 nverts, u8 nedges, nverts x {i8 fwd, right, up},
+#                             nedges x {u8 a, b, section (0-5, 255 none), colour (0 default)}
+#     value[0] = 2 texture:   u8 w, u8 h, w*h palette indices, 255 transparent
+#     value[0] = 4 palette:   u8 count, count x {r, g, b}  (palette 20, 21, ...)
+#     value[0] = 3 mesh:      u8 nverts, u8 nfaces, u8 nedges, verts,
+#                             nfaces x {u8 a, b, c, section, colour (0x80 = two-sided)},
+#                             nedges x {u8 a, b, section, colour}
+#
+# Tags: 0 own ship (mesh, model or texture), 7 palette. Players customise
+# only their own ship; stations, stars, planets, asteroids, nebulae and the
+# Vex are always the server's default art (tags 1-6 are retired).
+
+MAGIC = b"ExpanCEASSETS"
+APPVAR = b"EXPASSET"
+FMT_MODEL, FMT_TEXTURE, FMT_MESH, FMT_PALETTE = 1, 2, 3, 4
+MAX_VERTS, MAX_EDGES, MAX_TEX, NUM_COLORS = 64, 128, 64, 20
+MAX_FACES, MAX_MESH_EDGES, TWO_SIDED = 96, 64, 0x80
+CLEAR = 255  # transparent
+
+# client palette (src/render.c)
+SPACE, WHITE, DIM, GREY, YELLOW, ORANGE, RED, GREEN, CYAN, BLUE, PURPLE, PANEL, \
+    DKRED, DKGREEN, BROWN, PINK, DKBLUE, DKCYAN, LTBLUE, DKPURPLE = range(20)
+FORE, AFT, PORT, STBD, DORSAL, VENTRAL, NOSEC = 0, 1, 2, 3, 4, 5, 255
+
+
+
+class Mesh:
+    """Builds a solid model. tri() orients each face so it points away from
+    `inside` (a point inside that part), which is what the server's back-face
+    test expects: (b - a) x (c - a) on the (fwd, right, up) triples points
+    outward."""
+
+    def __init__(self) -> None:
+        self.verts: list[tuple[int, int, int]] = []
+        self.faces: list[tuple[int, int, int, int, int]] = []
+        self.edges: list[tuple[int, int, int, int]] = []
+
+    def v(self, p) -> int:
+        p = tuple(int(round(c)) for c in p)
+        assert all(-128 <= c <= 127 for c in p), p
+        self.verts.append(p)
+        return len(self.verts) - 1
+
+    def tri(self, a, b, c, sec, col=0, inside=None, two_sided=False) -> None:
+        if inside is not None:
+            pa, pb, pc = self.verts[a], self.verts[b], self.verts[c]
+            u = [pb[i] - pa[i] for i in range(3)]
+            w = [pc[i] - pa[i] for i in range(3)]
+            n = (u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0])
+            out = [(pa[i] + pb[i] + pc[i]) / 3 - inside[i] for i in range(3)]
+            if sum(n[i] * out[i] for i in range(3)) < 0:
+                b, c = c, b
+        self.faces.append((a, b, c, sec, col | (TWO_SIDED if two_sided else 0)))
+
+    def quad(self, a, b, c, d, sec, col=0, inside=None, two_sided=False) -> None:
+        self.tri(a, b, c, sec, col, inside, two_sided)
+        self.tri(a, c, d, sec, col, inside, two_sided)
+
+    def edge(self, a, b, sec, col=0) -> None:
+        self.edges.append((a, b, sec, col))
+
+    def encode(self) -> bytes:
+        nv, nf, ne = len(self.verts), len(self.faces), len(self.edges)
+        assert 1 <= nv <= MAX_VERTS and 1 <= nf <= MAX_FACES and ne <= MAX_MESH_EDGES
+        out = bytearray([FMT_MESH, nv, nf, ne])
+        for p in self.verts:
+            out += struct.pack("<bbb", *p)
+        for a, b, c, sec, col in self.faces:
+            assert max(a, b, c) < nv and (sec <= 5 or sec == NOSEC)
+            assert (col & 0x1F) < NUM_COLORS and not col & 0x60
+            out += bytes((a, b, c, sec, col))
+        for a, b, sec, col in self.edges:
+            assert max(a, b) < nv and col < NUM_COLORS
+            out += bytes((a, b, sec, col))
+        assert 2 + len(out) <= 1024, "a model must fit one frame"
+        return bytes(out)
+
+
+def encode_texture(rows: list[list[int]]) -> bytes:
+    h, w = len(rows), len(rows[0])
+    assert 1 <= w <= MAX_TEX and 1 <= h <= MAX_TEX
+    out = bytearray([FMT_TEXTURE, w, h])
+    for r in rows:
+        assert len(r) == w
+        out += bytes(r)
+    return bytes(out)
+
+
+def encode_palette(rgb: list[tuple[int, int, int]]) -> bytes:
+    assert 1 <= len(rgb) <= 236
+    return bytes([FMT_PALETTE, len(rgb)]) + bytes(c for t in rgb for c in t)
+
+
+def encode_pack(entries: list[tuple[int, bytes]]) -> bytes:
+    out = bytearray(MAGIC)
+    for tag, value in entries:
+        out += struct.pack("<BH", tag, len(value)) + value
+    return bytes(out)
+
+
+def to_8xv(name: bytes, body: bytes, archived: bool) -> bytes:
+    """TI-84 Plus CE appvar file around body."""
+    vardata = struct.pack("<H", len(body)) + body
+    entry = struct.pack("<HHB8sBBH", 0x0D, len(vardata), 0x15, name.ljust(8, b"\0"),
+                        0, 0x80 if archived else 0, len(vardata)) + vardata
+    comment = b"ExpanCE test assets".ljust(42, b"\0")
+    head = b"**TI83F*\x1a\x0a\x00" + comment + struct.pack("<H", len(entry))
+    return head + entry + struct.pack("<H", sum(entry) & 0xFFFF)
+
+
+# --------------------------------------------------------------------------- the maker
 UI_RGB = [(0, 0, 10), (255, 255, 255), (70, 74, 96), (150, 156, 176), (255, 224, 72),
           (255, 140, 24), (240, 48, 48), (72, 224, 104), (96, 208, 255), (48, 96, 220),
           (150, 72, 220), (12, 20, 48), (110, 16, 24), (24, 96, 48), (140, 96, 56),
@@ -971,15 +1082,15 @@ def sections(v, f) -> np.ndarray:
     c = (p.mean(1) - (lo + hi) / 2) / np.maximum((hi - lo) / 2, 1e-9)
     n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
     n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
-    out = np.where(c[:, 1] >= 0, A.STBD, A.PORT)
+    out = np.where(c[:, 1] >= 0, STBD, PORT)
     level = (np.abs(n[:, 2]) > 0.6) & (np.abs(c[:, 1]) < 0.4)
-    out[level] = np.where(n[level, 2] > 0, A.DORSAL, A.VENTRAL)
-    out[c[:, 0] > 0.45] = A.FORE
-    out[(c[:, 0] < -0.8) | ((n[:, 0] < -0.8) & (c[:, 0] < 0))] = A.AFT
+    out[level] = np.where(n[level, 2] > 0, DORSAL, VENTRAL)
+    out[c[:, 0] > 0.45] = FORE
+    out[(c[:, 0] < -0.8) | ((n[:, 0] < -0.8) & (c[:, 0] < 0))] = AFT
     return out
 
 
-def build_mesh(s: Surface, points: int, faces: int, symmetry: str) -> tuple[A.Mesh, str]:
+def build_mesh(s: Surface, points: int, faces: int, symmetry: str) -> tuple[Mesh, str]:
     rng = np.random.default_rng(1)
     span = np.ptp(s.v[np.unique(s.f)], axis=0).max()
     if not span > 0:
@@ -1059,9 +1170,9 @@ def build_mesh(s: Surface, points: int, faces: int, symmetry: str) -> tuple[A.Me
     first = list(dict.fromkeys((max(back, key=lambda i: q[i, 1]), min(back, key=lambda i: q[i, 1]))))
     order = first + [i for i in used if i not in first]
     num = {p: i for i, p in enumerate(order)}
-    mesh = A.Mesh()
+    mesh = Mesh()
     mesh.verts = [tuple(int(x) for x in q[i]) for i in order]
-    mesh.faces = [(*(num[p] for p in t), int(sc), int(cl) | (A.TWO_SIDED if b else 0))
+    mesh.faces = [(*(num[p] for p in t), int(sc), int(cl) | (TWO_SIDED if b else 0))
                   for t, sc, cl, b in zip(f.tolist(), secs, colors, both)]
     return mesh, (f"{read} -> {len(mesh.faces)} triangles, {len(mesh.verts)} points "
                   f"({made}); colours: {', '.join(COLOR_NAMES[c] for c in sorted(set(colors)))}")
@@ -1143,9 +1254,9 @@ def flat_picture(path: Path, own: list | None) -> list[list[int]]:
     if box is None:
         raise Problem(f"{path.name} is all transparent")
     im = im.crop(box)
-    if max(im.size) > A.MAX_TEX:
+    if max(im.size) > MAX_TEX:
         was = im.size
-        k = A.MAX_TEX / max(was)
+        k = MAX_TEX / max(was)
         im = im.convert("RGBa").resize([max(1, round(x * k)) for x in was], Image.Resampling.BOX).convert("RGBA")
         note(f"{path.name} shrunk from {was[0]} x {was[1]} to {im.width} x {im.height}")
     px = np.asarray(im).astype(int)
@@ -1153,9 +1264,9 @@ def flat_picture(path: Path, own: list | None) -> list[list[int]]:
         note(f"{path.name} has no transparent background: it shows as a rectangle")
     pal = full_palette(own)
     d = ((px[:, :, None, :3] - pal[None, None]) ** 2 * WEIGHT).sum(-1)
-    d[..., [A.T, *GLOW]] = 1 << 30                       # not real colours of the pack's
+    d[..., [CLEAR, *GLOW]] = 1 << 30                       # not real colours of the pack's
     idx = d.argmin(-1)
-    idx[px[..., 3] < 128] = A.T
+    idx[px[..., 3] < 128] = CLEAR
     return idx.tolist()
 
 
@@ -1170,14 +1281,14 @@ def read_pack(path: Path) -> dict[int, bytes]:
         if len(raw) < 76 or raw[59] != 0x15:
             raise Problem(f"{path.name} is not an AppVar")
         name = raw[60:68].rstrip(b"\0")
-        if name != A.APPVAR:
+        if name != APPVAR:
             raise Problem(f"the AppVar is called {name.decode('latin-1')}: the game only loads EXPASSET")
         if sum(raw[55:-2]) & 0xFFFF != struct.unpack("<H", raw[-2:])[0]:
             raise Problem(f"{path.name} is damaged (wrong checksum)")
         raw = raw[74:74 + struct.unpack_from("<H", raw, 72)[0]]
-    if not raw.startswith(A.MAGIC):
+    if not raw.startswith(MAGIC):
         raise Problem(f"{path.name} is not an ExpanCE asset pack")
-    out, at = {}, len(A.MAGIC)
+    out, at = {}, len(MAGIC)
     while len(raw) - at >= 3:
         tag, n = struct.unpack_from("<BH", raw, at)
         if at + 3 + n > len(raw):
@@ -1202,27 +1313,27 @@ def mesh_parts(b: bytes):
 
 def asset_problem(tag: int, b: bytes) -> str | None:
     """Why the game would refuse it (the calculator's own rules), or None."""
-    if tag not in (0, 7) or not b or (tag == 7) != (b[0] == A.FMT_PALETTE):
+    if tag not in (0, 7) or not b or (tag == 7) != (b[0] == FMT_PALETTE):
         return "the game does not take this kind"
     if len(b) < 4:
         return "too short"
-    if b[0] == A.FMT_PALETTE:
+    if b[0] == FMT_PALETTE:
         return None if 1 <= b[1] <= ART_COLORS and len(b) == 2 + 3 * b[1] else "bad palette size"
-    if b[0] == A.FMT_TEXTURE:
-        return None if 1 <= b[1] <= A.MAX_TEX and 1 <= b[2] <= A.MAX_TEX and len(b) == 3 + b[1] * b[2] \
+    if b[0] == FMT_TEXTURE:
+        return None if 1 <= b[1] <= MAX_TEX and 1 <= b[2] <= MAX_TEX and len(b) == 3 + b[1] * b[2] \
             else "bad picture size"
-    if b[0] == A.FMT_MODEL:
-        ok = 1 <= b[1] <= A.MAX_VERTS and 1 <= b[2] <= A.MAX_EDGES and len(b) >= 3 + 3 * b[1] + 4 * b[2]
+    if b[0] == FMT_MODEL:
+        ok = 1 <= b[1] <= MAX_VERTS and 1 <= b[2] <= MAX_EDGES and len(b) >= 3 + 3 * b[1] + 4 * b[2]
         return None if ok else "bad model size"
-    if b[0] != A.FMT_MESH:
+    if b[0] != FMT_MESH:
         return "unknown format"
     nv, nf, ne = b[1:4]
-    if not (1 <= nv <= A.MAX_VERTS and 1 <= nf <= A.MAX_FACES and ne <= A.MAX_MESH_EDGES
+    if not (1 <= nv <= MAX_VERTS and 1 <= nf <= MAX_FACES and ne <= MAX_MESH_EDGES
             and len(b) >= 4 + 3 * nv + 5 * nf + 4 * ne):
         return "bad mesh size"
     _, fs, es = mesh_parts(b)
-    if any(max(x[:3]) >= nv or (x[3] > 5 and x[3] != 255) or x[4] & 0x60 or x[4] & 31 >= A.NUM_COLORS for x in fs) \
-            or any(max(x[:2]) >= nv or (x[2] > 5 and x[2] != 255) or x[3] >= A.NUM_COLORS for x in es):
+    if any(max(x[:3]) >= nv or (x[3] > 5 and x[3] != 255) or x[4] & 0x60 or x[4] & 31 >= NUM_COLORS for x in fs) \
+            or any(max(x[:2]) >= nv or (x[2] > 5 and x[2] != 255) or x[3] >= NUM_COLORS for x in es):
         return "a face or line is out of range"
     return None
 
@@ -1230,10 +1341,10 @@ def asset_problem(tag: int, b: bytes) -> str | None:
 def describe(assets: dict[int, bytes]) -> list[str]:
     out = []
     for tag, b in sorted(assets.items()):
-        out.append({A.FMT_MESH: lambda: f"ship: solid, {b[1]} points, {b[2]} triangles, {b[3]} lines",
-                    A.FMT_MODEL: lambda: f"ship: wireframe, {b[1]} points, {b[2]} lines",
-                    A.FMT_TEXTURE: lambda: f"ship: flat picture, {b[1]} x {b[2]}",
-                    A.FMT_PALETTE: lambda: f"palette: {b[1]} colours"}[b[0]]())
+        out.append({FMT_MESH: lambda: f"ship: solid, {b[1]} points, {b[2]} triangles, {b[3]} lines",
+                    FMT_MODEL: lambda: f"ship: wireframe, {b[1]} points, {b[2]} lines",
+                    FMT_TEXTURE: lambda: f"ship: flat picture, {b[1]} x {b[2]}",
+                    FMT_PALETTE: lambda: f"palette: {b[1]} colours"}[b[0]]())
     return out
 
 
@@ -1262,7 +1373,7 @@ def draw_solid(b: bytes, eye, size: int) -> Image.Image:
             continue
         n /= ln
         if n @ look > 0:
-            if not col & A.TWO_SIDED:
+            if not col & TWO_SIDED:
                 continue
             n = -n
         p = px[[a, bb, c]]
@@ -1301,9 +1412,9 @@ def preview(assets: dict[int, bytes], out: Path) -> None:
     ship, pal = assets.get(0), assets.get(7)
     own = [tuple(pal[2 + 3 * i:5 + 3 * i]) for i in range(pal[1])] if pal else None
     tiles: list[tuple[str, Image.Image]] = []
-    if ship and ship[0] in (A.FMT_MESH, A.FMT_MODEL):
-        if ship[0] == A.FMT_MODEL:                       # a wireframe: a mesh of lines only
-            ship = bytes((A.FMT_MESH, ship[1], 0, ship[2])) + ship[3:]
+    if ship and ship[0] in (FMT_MESH, FMT_MODEL):
+        if ship[0] == FMT_MODEL:                       # a wireframe: a mesh of lines only
+            ship = bytes((FMT_MESH, ship[1], 0, ship[2])) + ship[3:]
         tiles = [(name, draw_solid(ship, eye, size)) for name, eye in VIEWS]
     elif ship:
         w, h = ship[1:3]
@@ -1312,7 +1423,7 @@ def preview(assets: dict[int, bytes], out: Path) -> None:
         d = ((pal[:, None] - pal[None]) ** 2 * WEIGHT).sum(-1)
         d[:, [*range(ART_BASE), *GLOW]] = 1 << 30
         rgb = pal[d.argmin(1)][idx]
-        rgb[idx == A.T] = UI_RGB[0]
+        rgb[idx == CLEAR] = UI_RGB[0]
         k = size // max(w, h)
         im = Image.new("RGB", (size, size), UI_RGB[0])
         im.paste(Image.fromarray(rgb.astype(np.uint8)).resize((w * k, h * k), Image.Resampling.NEAREST),
@@ -1392,8 +1503,8 @@ def parser() -> argparse.ArgumentParser:
     g.add_argument("--up", type=axis_arg, metavar="AXIS", help="which way is up in the model")
     g.add_argument("--symmetry", choices=("auto", "on", "off"), default="auto",
                    help="make both halves alike when simplifying (auto: if the model is)")
-    g.add_argument("--triangles", type=limit(4, A.MAX_FACES), default=A.MAX_FACES, metavar="N",
-                   help=f"at most N triangles (default and limit {A.MAX_FACES})")
+    g.add_argument("--triangles", type=limit(4, MAX_FACES), default=MAX_FACES, metavar="N",
+                   help=f"at most N triangles (default and limit {MAX_FACES})")
     g = ap.add_argument_group("output")
     g.add_argument("-o", "--out", type=Path, default=Path("EXPASSET.8xv"), metavar="FILE",
                    help="the pack to write (default EXPASSET.8xv here; an old one is replaced)")
@@ -1427,19 +1538,19 @@ def run(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
     assets = {}
     own = read_palette(a.palette) if a.palette else None
     if own:
-        assets[7] = A.palette(own)
+        assets[7] = encode_palette(own)
     if a.model or views:
         s = read_model(a.model, a.up, a.forward, dict(a.color)) if a.model else from_views(views, a.nose)
-        mesh, story = build_mesh(s, A.MAX_VERTS, a.triangles, a.symmetry)
+        mesh, story = build_mesh(s, MAX_VERTS, a.triangles, a.symmetry)
         assets[0] = mesh.encode()
         print(story)
     elif a.flat:
-        assets[0] = A.texture(flat_picture(a.flat, own))
+        assets[0] = encode_texture(flat_picture(a.flat, own))
     for tag, b in assets.items():
         if why := asset_problem(tag, b):
             raise Problem(f"a mistake in this tool, please report it: asset {tag}: {why}")
-    body = A.pack(sorted(assets.items(), reverse=True))
-    save(a.out, lambda: a.out.write_bytes(A.to_8xv(A.APPVAR, body, not a.ram)))
+    body = encode_pack(sorted(assets.items(), reverse=True))
+    save(a.out, lambda: a.out.write_bytes(to_8xv(APPVAR, body, not a.ram)))
     print("\n".join(describe(assets)))
     print(f"pack: {a.out}, {len(body)} bytes. Send it to the calculator, then start EXPANCE.")
     if a.preview:

@@ -15,7 +15,6 @@ from PIL import Image, ImageDraw
 
 TOOLS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(TOOLS))
-import mkassets as A  # noqa: E402
 import mkship as M  # noqa: E402
 
 
@@ -106,10 +105,10 @@ def check_ship(path, colours=True, named=True):
     assert vol > 0, "the faces look inward"
     if colours:
         mid = [(v[list(f[:3])].mean(0), f[4] & 31, f[3]) for f in fs]
-        assert {c for p, c, _ in mid if p[0] > 110} == {A.RED}, "the nose is not red"
+        assert {c for p, c, _ in mid if p[0] > 110} == {M.RED}, "the nose is not red"
         fin = [(c, s) for p, c, s in mid if p[2] > 12]
-        assert fin and {c for c, _ in fin} == {A.BLUE}, "the fin is not blue"
-        assert not named or {s for _, s in fin} == {A.DORSAL}
+        assert fin and {c for c, _ in fin} == {M.BLUE}, "the fin is not blue"
+        assert not named or {s for _, s in fin} == {M.DORSAL}
 
 
 def main():
@@ -125,10 +124,10 @@ def main():
             assert Image.open(d / "p.png").width > 600
         make(d / "s.obj", "-o", out, "--color", "hull=green", "--symmetry", "off")
         check_ship(out)
-        assert any(f[4] & 31 == A.GREEN for f in M.mesh_parts(M.read_pack(out)[0])[1])
+        assert any(f[4] & 31 == M.GREEN for f in M.mesh_parts(M.read_pack(out)[0])[1])
         make(d / "s.stl", "-o", out, "--color", "*=pink")
         check_ship(out, colours=False)
-        assert {f[4] & 31 for f in M.mesh_parts(M.read_pack(out)[0])[1]} == {A.PINK}
+        assert {f[4] & 31 for f in M.mesh_parts(M.read_pack(out)[0])[1]} == {M.PINK}
 
         picture(d / "top.png", lambda p: p[0], lambda p: p[1], lambda p: p[2])
         picture(d / "side.png", lambda p: p[0], lambda p: -p[2], lambda p: p[1])
@@ -160,7 +159,7 @@ def main():
         im.save(d / "a.png")
         for kind in ("gpl", "pal", "hex", "act", "png"):
             make("--palette", d / f"a.{kind}", "-o", out)
-            assert M.read_pack(out) == {7: A.palette(want)}, kind
+            assert M.read_pack(out) == {7: M.encode_palette(want)}, kind
         make("--flat", d / "top.png", "--palette", d / "a.gpl", "-o", out, "--ram")
         b = M.read_pack(out)[0]
         assert max(b[1:3]) == 64 and 255 in b[3:] and not set(b[3:]) & set(M.GLOW)

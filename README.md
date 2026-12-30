@@ -170,7 +170,7 @@ server after WELCOME (in 1 KB chunks), and the server does the rendering:
 
 ### Making your own (`tools/mkship.py`)
 
-`tools/mkship.py` makes the pack from your own files. It needs Python 3.9 or
+`tools/mkship.py` makes the pack from your own files. It is all in that one file, and needs Python 3.9 or
 newer with numpy and Pillow (`python3 -m pip install numpy pillow`).
 
 ```
