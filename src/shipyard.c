@@ -45,12 +45,24 @@ static void load_design(const design_t *d)
     keep_row();
 }
 
+bool shipyard_base(void)
+{
+    return shipyard.design.frame == FRAME_STARBASE;
+}
+
+/* Listed for no section: it stays where it is (a station's bridge). */
+static bool fixed_part(uint8_t id)
+{
+    const part_t *p = game_part(id);
+    return p && !p->mask;
+}
+
 void shipyard_enter(void)
 {
     memset(&shipyard, 0, sizeof shipyard);
     if (world.has_saved && game_frame(world.saved.frame)) {
         load_design(&world.saved);
-        shipyard.tpl = 0xFF;
+        shipyard.tpl = shipyard_base() && world.ntemplates ? 0 : 0xFF;   /* "As built" */
     } else if (world.ntemplates) {
         load_design(&world.templates[0].design);
         shipyard.tpl = 0;
@@ -161,7 +173,7 @@ sy_action_t shipyard_update(uint32_t now)
         return SY_QUIT;
     if (shipyard.launching)
         return SY_NONE;
-    if (shipyard.refit && input_pressed(2, kb_Alpha)) {   /* docked: a ship to fit */
+    if (shipyard.refit && !shipyard_base() && input_pressed(2, kb_Alpha)) {   /* docked: a ship to fit */
         shipyard.picking = true;
         shipyard.pick = shipyard.sec;
         return SY_NONE;
@@ -183,6 +195,10 @@ sy_action_t shipyard_update(uint32_t now)
 
     if (shipyard.row >= SY_ROW_SLOTS)
         slot = &shipyard.design.slot[shipyard.sec][shipyard.row - SY_ROW_SLOTS];
+    if (slot && *slot && fixed_part(*slot)) {
+        slot = NULL;
+        dir = 0;
+    }
 
     if (dir) {
         if (shipyard.row == SY_ROW_TEMPLATE && world.ntemplates) {

@@ -47,6 +47,10 @@ typedef struct {
 
 extern shipyard_t shipyard;
 
+/* A player station's modules are being edited, not the ship (1.38): the
+ * server sent its catalog and design, and wants DESIGNs of FRAME_STARBASE. */
+bool shipyard_base(void);
+
 /* Start editing: the saved design if there is one, else template 0. */
 void shipyard_enter(void);
 /* Handle keys for one frame; returns what main should send. */

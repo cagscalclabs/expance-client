@@ -2294,8 +2294,11 @@ static void sy_stats(const msg_design_result_t *r)
     int x = SY_LIST_X;
 
     sy_nitems = 0;
-    fmt_speed(sy_add("Speed ", C_GREY), r->max_speed, 0);
-    if (r->warp_max) {
+    if (!shipyard_base())
+        fmt_speed(sy_add("Speed ", C_GREY), r->max_speed, 0);
+    if (shipyard_base()) {
+        /* (it does not travel) */
+    } else if (r->warp_max) {
         p = fmt_tenths(sy_add("Warp ", C_GREY), r->warp_max);
         *p = '\0';
     } else {
@@ -2306,8 +2309,10 @@ static void sy_stats(const msg_design_result_t *r)
     *p++ = '/';
     p = fmt_tenths(p, r->gen);
     *p = '\0';
-    p = fmt_uint(sy_add("Turn ", C_GREY), r->turn, 1);
-    *p = '\0';
+    if (!shipyard_base()) {
+        p = fmt_uint(sy_add("Turn ", C_GREY), r->turn, 1);
+        *p = '\0';
+    }
     p = fmt_uint(sy_add("Mass ", C_GREY), r->mass, 1);
     *p++ = 't';
     *p = '\0';
@@ -2503,12 +2508,15 @@ void render_shipyard(uint32_t now)
     char buf[44];
     char *p;
     const frame_t *f = game_frame(shipyard.design.frame);
+    bool base = shipyard_base();
+    /* a station's is paid from its pool, which only the result tells */
+    uint32_t purse = !base ? world.credits : world.have_result ? r->credits : 0;
 
     frame_begin();
     world.chart_valid = false;
     draw_starfield(0x5A1Du, 0, 0, 240);      /* (still: drifting, it had to be drawn all the time) */
 
-    text("SHIPYARD", 4, 3, C_CYAN);
+    text(base ? "STATION BUILD" : "SHIPYARD", 4, 3, C_CYAN);
     /* wallet, and what launching this design would charge or refund */
     p = buf;
     if (world.have_result && r->charge != 0) {
@@ -2522,11 +2530,11 @@ void render_shipyard(uint32_t now)
         memcpy(p, " of ", 4);
         p += 4;
     }
-    p = fmt_u32(p, world.credits);
+    p = fmt_u32(p, purse);
     memcpy(p, " cr", 4);
-    text(buf, 316 - (int)gfx_GetStringWidth(buf), 3,
-         world.have_result && r->charge > 0 && (uint32_t)r->charge > world.credits
-             ? C_RED : C_GREEN);
+    if (!base || world.have_result)
+        text(buf, 316 - (int)gfx_GetStringWidth(buf), 3,
+             world.have_result && r->charge > 0 && (uint32_t)r->charge > purse ? C_RED : C_GREEN);
     gfx_SetColor(C_DKCYAN);
     gfx_HorizLine(0, 13, 320);
 
@@ -2569,14 +2577,15 @@ void render_shipyard(uint32_t now)
         sy_stats(r);
     sy_yard();
     if (shipyard.launching)
-        text("Commissioning...", SY_LIST_X, SY_NOTE_Y, (now & 256) ? C_GREEN : C_DKGREEN);
+        text(base ? "Building..." : "Commissioning...", SY_LIST_X, SY_NOTE_Y, (now & 256) ? C_GREEN : C_DKGREEN);
     else if (world.sys_note[0] && (uint32_t)(now - world.sys_note_ms) < SYS_NOTE_MS)
         text_wrap(world.sys_note, SY_LIST_X, SY_NOTE_Y, SY_COLS, C_ORANGE, 3);
     else if (world.have_result)
         text_wrap(r->text, SY_LIST_X, SY_NOTE_Y, SY_COLS, r->ok ? C_GREEN : C_RED, 3);
 
     text("+/- section  < > part  DEL empty", 4, SY_KEYS_Y, C_DIM);
-    text(shipyard.refit ? "ENTER refit  ALPHA add slot  CLEAR back" : "ENTER launch  CLEAR quit",
+    text(base ? "ENTER build it  CLEAR back" :
+         shipyard.refit ? "ENTER refit  ALPHA add slot  CLEAR back" : "ENTER launch  CLEAR quit",
          4, SY_KEYS_Y + 10, C_DIM);
     frame_end();
 }

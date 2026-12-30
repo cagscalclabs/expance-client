@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        37
+#define PROTO_MINOR        38
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -28,6 +28,7 @@
 #define PROTO_NAME_MAX     16
 #define PROTO_MAX_BODIES   32
 #define NSECT              6
+#define FRAME_STARBASE     200  /* a player station in the shipyard (1.38) */
 #define MAX_SLOTS          5    /* (1.34: the heavy ships') */
 #define MAX_WEAPONS        8
 #define MAX_CONTACTS       16
@@ -516,7 +517,7 @@ typedef struct {
 } msg_asset_result_t;
 
 /* PANEL: a list screen the server lays out (station Buy / Sell / Store /
- * Refit / Station, the cargo hold, founding a station). Rows are a window
+ * Refit / Base Inv / Base Build, the cargo hold, founding a station). Rows are a window
  * (first .. first + nrows - 1) of `total`; cells are '|'-separated, drawn
  * at cols[] (x / 2; cell 0 at the left, 0 = right-aligned). */
 #define PANEL_TABS_MAX   6

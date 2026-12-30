@@ -758,13 +758,18 @@ static void update_shipyard(uint32_t now)
         send_systems(SYS_OP_HARDPOINT, shipyard.pick, 0, 0);
     } else if (a == SY_SLOT_STOP) {
         send_systems(SYS_OP_STOP_SLOT, 0, 0, 0);
-    } else if (shipyard.refit && (uint32_t)(now - sys_polled) >= SYS_POLL_MS) {
+    } else if (shipyard.refit && !shipyard_base() && (uint32_t)(now - sys_polled) >= SYS_POLL_MS) {
         poll_systems(SYS_OP_QUERY, 0, 0);      /* the slot being added, kits, room */
     }
     if (!session_tick(now, 0, false, false))
         return;
     if (shipyard.launching && world.have_result && world.result.mode == 1) {
         shipyard.launching = world.result.ok && !shipyard.refit;  /* LAUNCHED next */
+        if (world.result.ok && shipyard_base()) {
+            shipyard.refit = false; /* (the panel says how it went; the ship's catalog comes too) */
+            go_panel(PANEL_STATION);
+            return;
+        }
         if (world.result.ok) {      /* the server saved it: refits start here */
             world.saved = shipyard.design;
             world.has_saved = true;
@@ -859,7 +864,8 @@ static void go_refit(void)
     world.have_result = false;
     world.have_systems = false;
     world.sys_note[0] = '\0';
-    send_systems(SYS_OP_QUERY, 0, 0, 0);
+    if (!shipyard_base())
+        send_systems(SYS_OP_QUERY, 0, 0, 0);
 }
 
 /* [y=]: docked, the station's tabs; in flight, ask the server to dock at a
@@ -1227,7 +1233,7 @@ static void update_map(uint32_t now)
 
 /* ---- PANEL: the screens the server lays out ----------------------------
  * [y=] docked: the station's tabs (Buy / Sell / Vault / Refit, or a
- * player station's Vault / Refit / Station); Systems [left]/[right]: the
+ * player station's Vault / Refit / Base Inv / Base Build); Systems [left]/[right]: the
  * hold. [left]/[right] tabs, up/down rows, +/- amounts, [enter] does it
  * (or, on a text row, types a line), [del] empties / removes, [stat] opens
  * the page behind a row (a station's module) and goes back from it. */
@@ -1271,6 +1277,7 @@ static void go_panel(uint8_t id)
     panel_sub   = id < sizeof id_sub ? id_sub[id] : 0;
     panel_sel = 0;
     world.have_panel = false;
+    world.panel_new = false;         /* (one from before: [enter] pressed twice) */
     send_panel(PK_OPEN, 0, NULL);
 }
 
