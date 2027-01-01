@@ -449,7 +449,7 @@ static uint8_t text_wrap(const char *s, int x, int y, uint8_t cols, uint8_t colo
  * each of the two screen buffers remembers what is there (HUD_SIG_*, 0:
  * something else) and the signature of each part. Any other screen
  * invalidates both. */
-enum { HP_SHIP, HP_WEAPONS, HP_SPEED, HP_ENERGY, HP_STATUS, HP_N };
+enum { HP_SHIP, HP_WEAPONS, HP_SPEED, HP_ENERGY, HP_MODES, HP_STATUS, HP_N };
 static uint8_t  hud_sig[2];
 static unsigned hud_part[2][HP_N];
 static uint32_t radar_sig[2];
@@ -496,6 +496,21 @@ static void frame_end(void)
     splash_frame = false;
 }
 
+/* The panel's blue, shifted: entries of the art palette the server leaves to
+ * the client (1.41). */
+#define C_TINT_OK   47
+#define C_TINT_DMG  103
+#define C_TINT_HOT  159
+#define C_TINT_DEAD 215
+
+static void tint_palette(void)
+{
+    gfx_palette[C_TINT_OK] = gfx_RGBTo1555(10, 44, 52);
+    gfx_palette[C_TINT_DMG] = gfx_RGBTo1555(66, 40, 36);
+    gfx_palette[C_TINT_HOT] = gfx_RGBTo1555(64, 60, 32);
+    gfx_palette[C_TINT_DEAD] = gfx_RGBTo1555(60, 12, 36);
+}
+
 void render_init(void)
 {
     uint8_t i;
@@ -513,6 +528,7 @@ void render_init(void)
     for (k = 0; k < 20; k++)
         gfx_palette[236 + k] = gfx_RGBTo1555((uint8_t)(12 + 12 * k), (uint8_t)(12 + 12 * k),
                                              (uint8_t)(12 + 12 * k));
+    tint_palette();
     gfx_SetDrawBuffer();
     gfx_SetTextBGColor(C_TRANSPARENT);
     gfx_SetTextTransparentColor(C_TRANSPARENT);
@@ -1158,133 +1174,206 @@ static void draw_shield(int x, int y)
     }
 }
 
-static uint8_t weapon_color(uint8_t state)
+/* ---- weapons: a box for each type, all alike: a bar with a part for each
+ * weapon of it in the colour of its state, the icon, how far the first to be
+ * ready has recharged, the rounds in the magazines and those in the hold. The
+ * box is tinted for the best state among them. Icons are 8 wide, a nibble a
+ * pixel (0: clear). */
+static const uint8_t icon_color[] = {0, C_WHITE, C_GREY, C_YELLOW, C_ORANGE, C_RED, C_GREEN, C_CYAN, C_PINK, C_LTBLUE, C_DIM};
+static const struct { uint8_t part, px[32]; } icons[] = {
+    {5, {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x55, 0x05, 0x50, 0x55,
+      0x11, 0x01, 0x10, 0x11, 0x55, 0x05, 0x50, 0x55, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},   /* Pulse laser */
+    {16, {0x00, 0x00, 0x00, 0x00, 0x50, 0x05, 0x00, 0x50, 0x05, 0x00, 0x50, 0x05, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x50, 0x05, 0x00, 0x50, 0x05, 0x00, 0x50, 0x05, 0x00, 0x00, 0x00, 0x00}},   /* Burst laser */
+    {17, {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x50, 0x00, 0x00, 0x05, 0x50, 0x55, 0x55, 0x55, 0x55,
+      0x11, 0x11, 0x11, 0x11, 0x55, 0x55, 0x55, 0x55, 0x00, 0x00, 0x05, 0x50, 0x00, 0x00, 0x00, 0x50}},   /* Beam laser */
+    {22, {0x00, 0x66, 0x66, 0x00, 0x06, 0x66, 0x66, 0x60, 0x66, 0x61, 0x16, 0x66, 0x66, 0x11, 0x11, 0x66,
+      0x66, 0x11, 0x11, 0x66, 0x66, 0x61, 0x16, 0x66, 0x06, 0x66, 0x66, 0x60, 0x00, 0x66, 0x66, 0x00}},   /* Plasma cannon */
+    {23, {0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x08, 0x80, 0x00, 0x00, 0x88, 0x00, 0x00, 0x81, 0x18, 0x00,
+      0x00, 0x81, 0x18, 0x00, 0x00, 0x88, 0x00, 0x00, 0x08, 0x80, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00}},   /* Disruptor bank */
+    {26, {0x30, 0x03, 0x30, 0x03, 0x03, 0x00, 0x00, 0x30, 0x00, 0x33, 0x33, 0x00, 0x30, 0x31, 0x13, 0x03,
+      0x30, 0x31, 0x13, 0x03, 0x00, 0x33, 0x33, 0x00, 0x03, 0x00, 0x00, 0x30, 0x30, 0x03, 0x30, 0x03}},   /* Solar pulse */
+    {31, {0x00, 0x00, 0x77, 0x70, 0x00, 0x07, 0x77, 0x00, 0x00, 0x77, 0x70, 0x00, 0x07, 0x11, 0x11, 0x70,
+      0x00, 0x01, 0x77, 0x00, 0x00, 0x17, 0x70, 0x00, 0x01, 0x70, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00}},   /* Arc cannon */
+    {6, {0x00, 0x01, 0x10, 0x00, 0x00, 0x11, 0x11, 0x00, 0x00, 0x22, 0x22, 0x00, 0x00, 0x25, 0x52, 0x00,
+      0x00, 0x22, 0x22, 0x00, 0x02, 0x22, 0x22, 0x20, 0x02, 0x04, 0x40, 0x20, 0x00, 0x03, 0x30, 0x00}},   /* Rocket pod */
+    {18, {0x00, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x22, 0x00, 0x00, 0x00, 0x42, 0x22, 0x22, 0x90,
+      0x41, 0x11, 0x11, 0x99, 0x42, 0x22, 0x22, 0x90, 0x22, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00}},   /* Torpedo tube */
+    {19, {0x01, 0x00, 0x10, 0x01, 0x01, 0x00, 0x10, 0x01, 0x02, 0x00, 0x20, 0x02, 0x02, 0x00, 0x20, 0x02,
+      0x02, 0x00, 0x20, 0x02, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x40, 0x04, 0x03, 0x00, 0x30, 0x03}},   /* Dart rack */
+};
+
+enum { MI_Z80, MI_EZ80, MI_DEFENSE, MI_SHARE, MI_FACE, MI_CLOAK, MI_LOCKS, MI_PD };
+static const uint8_t mode_icons[][28] = {
+    {0x04, 0x44, 0x44, 0x40, 0x04, 0x44, 0x44, 0x40, 0x00, 0x00, 0x44, 0x00, 0x00, 0x04, 0x40, 0x00,
+     0x00, 0x44, 0x00, 0x00, 0x04, 0x44, 0x44, 0x40, 0x04, 0x44, 0x44, 0x40},   /* ATK Z80 */
+    {0x00, 0x00, 0x44, 0x44, 0x44, 0x40, 0x00, 0x04, 0x40, 0x40, 0x00, 0x40, 0x44, 0x40, 0x04, 0x00,
+     0x40, 0x00, 0x40, 0x00, 0x44, 0x40, 0x40, 0x00, 0x00, 0x00, 0x44, 0x44},   /* ATK eZ80 */
+    {0x77, 0x77, 0x77, 0x77, 0x71, 0x17, 0x77, 0x77, 0x71, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77,
+     0x07, 0x77, 0x77, 0x70, 0x00, 0x77, 0x77, 0x00, 0x00, 0x07, 0x70, 0x00},   /* DEFENSE */
+    {0x00, 0x99, 0x99, 0x00, 0x09, 0x00, 0x00, 0x90, 0x90, 0x00, 0x00, 0x09, 0x90, 0x00, 0x00, 0x09,
+     0x90, 0x00, 0x00, 0x09, 0x09, 0x00, 0x00, 0x90, 0x00, 0x99, 0x99, 0x00},   /* shields shared */
+    {0x00, 0x11, 0x11, 0x00, 0x01, 0x11, 0x11, 0x10, 0x11, 0x00, 0x00, 0x11, 0xA0, 0x00, 0x00, 0x0A,
+     0xA0, 0x00, 0x00, 0x0A, 0x0A, 0x00, 0x00, 0xA0, 0x00, 0xAA, 0xAA, 0x00},   /* shields toward the locked ships */
+    {0x00, 0x77, 0x77, 0x00, 0x07, 0x77, 0x77, 0x70, 0x07, 0x07, 0x70, 0x70, 0x07, 0x77, 0x77, 0x70,
+     0x07, 0x77, 0x77, 0x70, 0x07, 0x77, 0x77, 0x70, 0x07, 0x07, 0x70, 0x70},   /* cloaked: a ghost */
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x40, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
+     0x40, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},   /* an x, a count after it */
+    {0x00, 0x00, 0x30, 0x30, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x30, 0x30, 0x00, 0x05, 0x00, 0x00,
+     0x00, 0x50, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x22, 0x20, 0x00, 0x00},   /* point defense: a laser on a round */
+};
+
+/* 3 x 7, a row a byte. */
+static const uint8_t digits[10][7] = {
+    {7, 5, 5, 5, 5, 5, 7},
+    {2, 6, 2, 2, 2, 2, 7},
+    {7, 1, 1, 7, 4, 4, 7},
+    {7, 1, 1, 7, 1, 1, 7},
+    {5, 5, 5, 7, 1, 1, 1},
+    {7, 4, 4, 7, 1, 1, 7},
+    {7, 4, 4, 7, 5, 5, 7},
+    {7, 1, 1, 2, 2, 2, 2},
+    {7, 5, 5, 7, 5, 5, 7},
+    {7, 5, 5, 7, 1, 1, 7},
+};
+
+#define WPN_W     16
+#define WPN_H     34
+#define WPN_PITCH 19
+#define WPN_Y     (HUD_Y + 4)
+#define MID_L     90                        /* between the mode icons and the speed bar */
+#define MID_R     246
+#define MID_X     ((MID_L + MID_R) / 2)
+
+/* color: C_TRANSPARENT, or all of it in that one. */
+static void icon_blit(const uint8_t *p, uint8_t rows, int x, int y, uint8_t color)
 {
-    switch (state) {
-    case WS_OK:         return C_WHITE;
-    case WS_DAMAGED:    return C_YELLOW;
-    case WS_OVERHEATED: return C_ORANGE;
-    default:            return C_DIM;
+    uint8_t *d = &gfx_vbuffer[y][x];
+    uint8_t k;
+    for (; rows; rows--, d += 320 - 8)
+        for (k = 0; k < 4; k++, p++, d += 2) {
+            if (*p >> 4)
+                d[0] = color != C_TRANSPARENT ? color : icon_color[*p >> 4];
+            if (*p & 15)
+                d[1] = color != C_TRANSPARENT ? color : icon_color[*p & 15];
+        }
+}
+
+static void small_digit(uint8_t v, int x, int y, uint8_t color)
+{
+    uint8_t *d = &gfx_vbuffer[y][x];
+    uint8_t r, k, bits;
+    for (r = 0; r < 7; r++, d += 320)
+        for (k = 0, bits = digits[v][r]; k < 3; k++, bits <<= 1)
+            if (bits & 4)
+                d[k] = color;
+}
+
+/* n (at most 999) in the small digits, in the middle of the box at x. */
+static void weapon_count(unsigned n, int x, int y, uint8_t color)
+{
+    if (n > 999)
+        n = 999;
+    x += n > 99 ? 10 : n > 9 ? 8 : 6;       /* the last digit first */
+    do {
+        small_digit((uint8_t)(n % 10), x, y, color);
+        n /= 10;
+        x -= 4;
+    } while (n);
+}
+
+/* The weapons of one type. */
+static void draw_weapon(uint8_t part, int x, bool sel)
+{
+    /* by state (WS_*): the box, its edge, a weapon's part of the bar, and how
+     * good a state it is (0 best) */
+    static const uint8_t back[] = {C_TINT_OK, C_TINT_DMG, C_TINT_DEAD, C_TINT_HOT, C_SPACE, C_DKPURPLE};
+    static const uint8_t edge[] = {C_DKGREEN, C_ORANGE, C_DKRED, C_YELLOW, C_DIM, C_PURPLE};
+    static const uint8_t lamp[] = {C_GREEN, C_ORANGE, C_RED, C_YELLOW, C_GREY, C_PURPLE};
+    static const uint8_t rank[] = {0, 1, 5, 2, 4, 3};
+    const wire_weapon_t *w, *end = &world.st.weapons[world.st.nweapons];
+    uint8_t best = WS_OFFLINE, n = 0, ready = 0, lw, gap, i;
+    unsigned mag = 0, held = 0;
+    bool ammo = false, dead;
+    int lx;
+
+    for (w = world.st.weapons; w < end; w++)
+        if (w->part == part) {
+            n++;
+            if (rank[w->state] < rank[best])
+                best = w->state;
+        }
+    dead = best == WS_OFFLINE || best == WS_OFF;
+    gfx_SetColor(back[best]);
+    gfx_FillRectangle(x, WPN_Y, WPN_W, WPN_H);
+    gfx_SetColor(edge[best]);
+    gfx_Rectangle(x, WPN_Y, WPN_W, WPN_H);
+    if (sel) {
+        gfx_SetColor(C_WHITE);
+        gfx_Rectangle(x - 1, WPN_Y - 1, WPN_W + 2, WPN_H + 2);
+    }
+    gap = n <= 6;                           /* 12 wide at most */
+    lw = gap ? (uint8_t)(13 / n - 1) : 1;
+    lx = x + 2 + (12 - (n * (lw + gap) - gap)) / 2;
+    for (w = world.st.weapons; w < end; w++) {
+        if (w->part != part)
+            continue;
+        gfx_SetColor(lamp[w->state]);
+        gfx_FillRectangle(lx, WPN_Y + 2, lw, 2);
+        lx += lw + gap;
+        if (!dead && (w->state == WS_OFFLINE || w->state == WS_OFF))
+            continue;                       /* what it holds can't be fired */
+        if (w->ready > ready)
+            ready = w->ready;
+        if (w->ammo != 255) {
+            ammo = true;
+            mag += w->ammo;
+            if (w->reserve != RESERVE_NA && w->reserve > held)
+                held = w->reserve;          /* (one stock for them all) */
+        }
+    }
+    for (i = 0; i < sizeof icons / sizeof icons[0]; i++)
+        if (icons[i].part == part)
+            icon_blit(icons[i].px, 8, x + 4, WPN_Y + 5, dead ? C_DIM : C_TRANSPARENT);
+    if (best == WS_OFFLINE) {
+        gfx_SetColor(C_RED);
+        gfx_Line(x + 4, WPN_Y + 5, x + 11, WPN_Y + 12);
+        gfx_Line(x + 11, WPN_Y + 5, x + 4, WPN_Y + 12);
+    }
+    if (!dead) {
+        gfx_SetColor(C_DIM);
+        gfx_HorizLine(x + 2, WPN_Y + 14, 12);
+        i = (uint8_t)(ready * 12u / 100u);
+        gfx_SetColor(i == 12 ? C_GREEN : C_YELLOW);
+        if (i)
+            gfx_HorizLine(x + 2, WPN_Y + 14, i);
+    }
+    if (ammo) {
+        weapon_count(mag, x, WPN_Y + 16, dead ? C_DIM : mag ? C_WHITE : C_ORANGE);
+        weapon_count(held, x, WPN_Y + 24, dead ? C_DIM : held ? C_GREY : C_ORANGE);
     }
 }
 
-/* Weapon groups: one entry per part type, the selected one boxed.
- * Labels are the part names ("Pulse laser x2"); if the row would not fit,
- * unselected groups fall back to their 4-letter abbreviation, then all do. */
-#define WPN_RIGHT 264
-
-static uint8_t weapon_groups(uint8_t *first, uint8_t *count, uint8_t *best, uint8_t *ready)
+static void draw_weapons(void)
 {
     const msg_status_t *st = &world.st;
-    uint8_t n = 0, i, j;
+    uint8_t sel_part = st->weapon_sel < st->nweapons ? st->weapons[st->weapon_sel].part : 0;
+    uint8_t parts[MAX_WEAPONS], n = 0, i, j;
+    int x;
 
     for (i = 0; i < st->nweapons; i++) {
-        uint8_t part = st->weapons[i].part;
-        for (j = 0; j < n; j++)
-            if (st->weapons[first[j]].part == part)
-                break;
-        if (j == n) {
-            first[n] = i;
-            count[n] = 0;
-            best[n] = WS_OFFLINE;
-            ready[n] = 0;
-            n++;
-        }
-        count[j]++;
-        if (st->weapons[i].state < best[j]) best[j] = st->weapons[i].state;
-        if (st->weapons[i].ready > ready[j]) ready[j] = st->weapons[i].ready;
+        for (j = 0; j < n && parts[j] != st->weapons[i].part; j++)
+            ;
+        if (j == n)
+            parts[n++] = st->weapons[i].part;
     }
-    return n;
-}
-
-static void weapon_label(char *buf, uint8_t part, uint8_t count, bool full)
-{
-    const part_t *pt = game_part(part);
-    char *p = buf;
-    const char *name = pt ? (full ? pt->name : pt->abbr) : "Weapon";
-
-    strcpy(p, name);
-    p += strlen(p);
-    if (count > 1) {
-        *p++ = ' ';
-        *p++ = 'x';
-        p = fmt_uint(p, count, 1);
-    }
-    *p = '\0';
-}
-
-static void draw_weapons(int x, int y)
-{
-    const msg_status_t *st = &world.st;
-    static uint8_t first[MAX_WEAPONS], count[MAX_WEAPONS], best[MAX_WEAPONS],
-        ready[MAX_WEAPONS];
-    uint8_t ng = weapon_groups(first, count, best, ready);
-    uint8_t sel_part = st->weapon_sel < st->nweapons ? st->weapons[st->weapon_sel].part : 0;
-    uint8_t mode, g;
-    char buf[PART_NAME_MAX + 8];
-
-    if (!ng) {
-        text("Unarmed", x, y, C_DIM);
+    if (!n) {
+        text("Unarmed", MID_X - 28, HUD_Y + 18, C_DIM);
         return;
     }
-    /* mode 0: all full names; 1: selected full; 2: all abbreviations */
-    for (mode = 0; mode < 2; mode++) {
-        int w = x;
-        for (g = 0; g < ng; g++) {
-            uint8_t part = st->weapons[first[g]].part;
-            weapon_label(buf, part, count[g], mode == 0 || part == sel_part);
-            w += (int)gfx_GetStringWidth(buf) + 10;
-        }
-        if (w - 10 <= WPN_RIGHT)
-            break;
-    }
-    for (g = 0; g < ng; g++) {
-        uint8_t part = st->weapons[first[g]].part;
-        bool sel = part == sel_part;
-        int tw;
-
-        weapon_label(buf, part, count[g], mode == 0 || (mode == 1 && sel));
-        tw = (int)gfx_GetStringWidth(buf);
-        if (x + tw > WPN_RIGHT)
-            break;
-        if (sel) {
-            gfx_SetColor(C_DKBLUE);
-            gfx_FillRectangle(x - 2, y - 2, tw + 4, 11);
-            gfx_SetColor(C_CYAN);
-            gfx_Rectangle(x - 2, y - 2, tw + 4, 11);
-        }
-        text(buf, x, y, sel ? weapon_color(best[g]) : C_GREY);
-        /* ready tick under the label */
-        gfx_SetColor(ready[g] >= 100 ? C_GREEN : C_DIM);
-        gfx_HorizLine(x, y + 9, (uint24_t)((tw * ready[g]) / 100));
-        x += tw + 10;
-    }
-}
-
-/* Rounds ready in the magazines of one launcher type (*ready) and of its
- * ammunition in the hold (*held): the selected weapon's type if it uses
- * ammo, else the first launcher's. False if no weapon uses ammo. */
-static bool rockets_left(unsigned *ready, unsigned *held)
-{
-    uint8_t i, part = 0;
-    const wire_weapon_t *w;
-    *ready = *held = 0;
-    if (world.st.weapon_sel < world.st.nweapons &&
-        world.st.weapons[world.st.weapon_sel].ammo != 255)
-        part = world.st.weapons[world.st.weapon_sel].part;
-    for (i = 0; i < world.st.nweapons; i++) {
-        w = &world.st.weapons[i];
-        if (w->ammo == 255 || (part && w->part != part))
-            continue;
-        if (!part) {
-            part = w->part;
-            if (w->reserve != RESERVE_NA)
-                *held = w->reserve;   /* one stock per ammunition type */
-        } else if (!*held && w->reserve != RESERVE_NA)
-            *held = w->reserve;
-        *ready += w->ammo;
-    }
-    return part != 0;
+    x = MID_X - ((n - 1) * WPN_PITCH + WPN_W) / 2;
+    for (i = 0; i < n; i++, x += WPN_PITCH)
+        draw_weapon(parts[i], x, parts[i] == sel_part);
 }
 
 /* The color of the box round a locked ship: the target's white, the others'
@@ -1376,7 +1465,7 @@ static uint8_t extra_locks(void)
     return n;
 }
 
-/* Status words for the HUD: the most urgent condition, in plain words. */
+/* Status words for the HUD: the most urgent condition, in plain words ("": none). */
 static const char *status_word(uint32_t now, uint8_t *color)
 {
     uint8_t f = world.st.flags;
@@ -1408,11 +1497,6 @@ static const char *status_word(uint32_t now, uint8_t *color)
             *color = C_ORANGE;
         return world.st.gas ? "Gas low" : "No gas";
     }
-    if (world.st.flags2 & (STF2_CLOAKED | STF2_CLOAK_WAIT)) {
-        bool up = world.st.flags2 & STF2_CLOAKED;
-        *color = up ? C_CYAN : C_YELLOW;
-        return up ? "Cloaked" : "Cloak soon";
-    }
     if (f & STF_DOCKED) {
         *color = C_CYAN;
         return "Docked";
@@ -1425,83 +1509,138 @@ static const char *status_word(uint32_t now, uint8_t *color)
         *color = C_CYAN;
         return "Orbit";
     }
-    if (world.st.flags2 & STF2_ENGAGED) {
-        static const char *const modes[3] = { "ATK Z80", "ATK eZ80", "DEFENSE" };
-        uint8_t m = (uint8_t)((world.st.flags2 & STF2_MODE) >> STF2_MODE_SHIFT);
-        *color = m == 2 ? C_CYAN : C_ORANGE;
-        if (m >= 3)
-            return "Engaged";
-        if (world.st.multi) {        /* multi-target: how many are locked */
-            static char buf[14];
-            strcpy(buf, modes[m]);
-            strcat(buf, " x");
-            *fmt_uint(buf + strlen(buf), 1u + extra_locks(), 1) = '\0';
-            return buf;
-        }
-        return modes[m];
-    }
     if (f & STF_COURSE) {
         *color = C_GREEN;
         return "Autopilot";
     }
     *color = C_DIM;
-    return f & STF_THIRD ? "Chase cam" : "Cockpit";
+    return "";
 }
 
 /* HUD, 48 px under the view:
- *   (shield   ) | weapons                         | radar
- *   ( [damage]) | Speed 50m/s          Set 50m/s  |   (warp: Warp 1.5 (2.8c)  Set 2.0)
- *   ( diagram ) | Energy [===]  Shields [===]     |
- *   (         ) | Ammo 4 +20           Chase cam  |          */
-#define HUD_COL  72
-#define HUD_R    262
-#define HUD_ROW(n) (HUD_Y + 3 + 11 * (n))
+ *   (shield   ) |^| mode    [===][= =][===]  |^|
+ *   ( [damage]) |b| shields [ic ][ic ][ic ]  |s|  radar
+ *   ( diagram ) |a| cloak   [  4][   ][  1]  |p|
+ *   (         ) |t| locks   [ 20][   ][  6] >|d|
+ *               |_| p.def.     Autopilot     |_|          */
+#define GAUGE_W  10
+#define GAUGE_B  (HUD_Y + 41)                /* the bars' bottom row */
+#define BATT_X   68
+#define BATT_H   34                          /* (its cap on top: 3 more) */
+#define SPEED_X  250
+#define SPEED_H  37
+#define MODE_X   80
+#define MODE_Y(n) (HUD_Y + 3 + 9 * (n))
+#define WORD_Y   (HUD_Y + 40)
 
-/* Both buffers use the same speed row, even when other HUD values
- * change between frames. The set speed may lose its label to fit. */
+/* What the pilot has switched on, an icon each in a place of its own: the
+ * combat mode (grey until engaged), where the shields' charge goes, the cloak
+ * (yellow until it hides), how many ships are locked, point defense. */
+static void draw_modes(const msg_status_t *st)
+{
+    uint8_t m = (uint8_t)((st->flags2 & STF2_MODE) >> STF2_MODE_SHIFT), n;
+    if (m < 3)
+        icon_blit(mode_icons[MI_Z80 + m], 7, MODE_X, MODE_Y(0),
+                  st->flags2 & STF2_ENGAGED ? C_TRANSPARENT : C_GREY);
+    if (st->shield[0] != SHIELDS_NONE)
+        icon_blit(mode_icons[st->orders & ORDER_FACE ? MI_FACE : MI_SHARE], 7, MODE_X, MODE_Y(1),
+                  C_TRANSPARENT);
+    if (st->flags2 & (STF2_CLOAKED | STF2_CLOAK_WAIT))
+        icon_blit(mode_icons[MI_CLOAK], 7, MODE_X, MODE_Y(2),
+                  st->flags2 & STF2_CLOAKED ? C_TRANSPARENT : C_YELLOW);
+    if (st->multi) {
+        n = (uint8_t)((st->target_id != 0) + extra_locks());
+        icon_blit(mode_icons[MI_LOCKS], 7, MODE_X, MODE_Y(3), n ? C_TRANSPARENT : C_GREY);
+        small_digit(n, MODE_X + 4, MODE_Y(3), n ? C_ORANGE : C_GREY);
+    }
+    if (st->orders & ORDER_PD)
+        icon_blit(mode_icons[MI_PD], 7, MODE_X, MODE_Y(4), C_TRANSPARENT);
+}
+
+/* A bar that fills upward: its frame, h rows high, and fill rows of it. */
+static void gauge(int x, uint8_t h, uint8_t fill, uint8_t edge, uint8_t color)
+{
+    gfx_SetColor(C_SPACE);
+    gfx_FillRectangle(x + 1, GAUGE_B - h + 2, GAUGE_W - 2, h - 2);
+    gfx_SetColor(edge);
+    gfx_Rectangle(x, GAUGE_B - h + 1, GAUGE_W, h);
+    if (fill) {
+        gfx_SetColor(color);
+        gfx_FillRectangle(x + 2, GAUGE_B - 1 - fill, GAUGE_W - 4, fill);
+    }
+}
+
+/* Where v m/s is on the server's ladder of set speeds, in eighths of a step:
+ * on a straight scale a fight's speeds would not show beside a drive's best. */
+static uint8_t speed_steps(uint32_t v)
+{
+    static const uint32_t ladder[] = {          /* up to 0.1c, then steps of 0.05c */
+        0, 10, 25, 50, 100, 150, 200, 300, 500, 1000, 2000, 5000, 10000, 20000, 50000,
+        100000, 200000, 500000, 1000000, 2997925, 5995849, 14989623, 29979246};
+    enum { LAST = sizeof ladder / sizeof ladder[0] - 1 };
+    uint8_t i;
+    if (v >= ladder[LAST]) {
+        v = (v - ladder[LAST]) / 1873703u;      /* an eighth of 0.05c */
+        return v > 255 - LAST * 8 ? 255 : (uint8_t)(LAST * 8 + v);
+    }
+    for (i = 1; v >= ladder[i]; i++)
+        ;
+    return (uint8_t)((i - 1) * 8 + (v - ladder[i - 1]) * 8 / (ladder[i] - ladder[i - 1]));
+}
+
+/* v of max, in rows of the speed bar. */
+static uint8_t speed_rows(uint8_t v, uint8_t max)
+{
+    if (!max)
+        return 0;
+    return v >= max ? SPEED_H - 4 : (uint8_t)(v * (unsigned)(SPEED_H - 4) / max);
+}
+
+#define DOCK_SPEED 30                        /* m/s: the most a station takes */
+
+/* The speed, of the most the drive gives: sublight, or the warp factor. The
+ * mark beside it is the speed it is set to. Worked out once for both buffers. */
 static void draw_speed(const msg_status_t *st)
 {
-    static char current[24], setting[24];
-    static uint32_t speed, set_speed;
-    static uint8_t warp_now, warp_set, skip;
-    static bool warping;
-    static int x;
-    bool active = (st->flags & STF_WARPING) != 0;
-    uint8_t warp = active ? st->warp_now : 0;
+    static uint32_t speed, set_speed, max_speed;
+    static uint8_t warp_now, warp_set, warp_max, now, set;
+    static bool known;
+    uint8_t warp = st->flags & STF_WARPING ? st->warp_now : 0, edge, color;
+    int y;
 
-    if (!current[0] || active != warping || warp != warp_now || speed != st->speed ||
-        set_speed != st->set_speed || warp_set != st->warp_set) {
-        warping = active;
-        warp_now = warp;
-        warp_set = st->warp_set;
+    if (!known || speed != st->speed || set_speed != st->set_speed || max_speed != st->max_speed ||
+        warp_now != warp || warp_set != st->warp_set || warp_max != st->warp_max) {
+        known = true;
         speed = st->speed;
         set_speed = st->set_speed;
-        strcpy(current, warp ? "Warp " : "Speed ");
-        fmt_speed(current + (warp ? 5 : 6), speed, warp);
-        memcpy(setting, "Set ", 4);
-        if (active)
-            *fmt_tenths(setting + 4, warp_set) = '\0';
-        else
-            fmt_speed(setting + 4, set_speed, 0);
-        x = HUD_R - (int)gfx_GetStringWidth(setting);
-        skip = x < HUD_COL + (int)gfx_GetStringWidth(current) + 8 ? 4 : 0;
-        if (skip)
-            x = HUD_R - (int)gfx_GetStringWidth(setting + skip);
+        max_speed = st->max_speed;
+        warp_now = warp;
+        warp_set = st->warp_set;
+        warp_max = st->warp_max;
+        if (warp) {
+            now = speed_rows(warp, warp_max);
+            set = speed_rows(warp_set, warp_max);
+        } else {
+            uint8_t top = speed_steps(max_speed);
+            now = speed_rows(speed_steps(speed), top);
+            set = speed_rows(speed_steps(set_speed), top);
+        }
     }
-    text(current, HUD_COL, HUD_ROW(1), warp ? C_LTBLUE : C_WHITE);
-    text(setting + skip, x, HUD_ROW(1), set_speed || active ? C_GREY : C_DIM);
+    edge = warp ? C_BLUE : speed <= DOCK_SPEED ? C_CYAN : C_GREY;
+    color = warp ? C_LTBLUE : speed <= DOCK_SPEED ? C_CYAN : C_GREEN;
+    gauge(SPEED_X, SPEED_H, now, edge, color);
+    y = GAUGE_B - 1 - (set ? set : 1);
+    gfx_SetColor(C_WHITE);
+    gfx_HorizLine(SPEED_X - 3, y, 3);
+    gfx_VertLine(SPEED_X - 3, y - 1, 3);
 }
 
 /* One part of it, over C_PANEL. */
 static void draw_hud_part(uint8_t part, uint32_t now)
 {
-    char buf[24];
-    char *p;
     const msg_status_t *st = &world.st;
     const char *word;
     uint8_t wc;
-    unsigned rk_ready, rk_held;
-    int x;
 
     switch (part) {
     case HP_SHIP:
@@ -1509,38 +1648,23 @@ static void draw_hud_part(uint8_t part, uint32_t now)
         draw_sections(14, HUD_Y + 8, now);
         break;
     case HP_WEAPONS:
-        draw_weapons(HUD_COL + 2, HUD_ROW(0) + 1);
+        draw_weapons();
         break;
     case HP_SPEED:
         draw_speed(st);
         break;
-    case HP_ENERGY:                      /* (the capacitor) and shields */
-        text("Energy", HUD_COL, HUD_ROW(2), C_GREY);
-        x = HUD_COL + (int)gfx_GetStringWidth("Energy") + 4;
-        bar(x, HUD_ROW(2), 36, st->capacitor, st->capacitor < 20 ? C_RED : C_YELLOW);
-        x += 42;
-        text("Shields", x, HUD_ROW(2), C_GREY);
-        x += (int)gfx_GetStringWidth("Shields") + 4;
-        if (st->shields == SHIELDS_NONE)
-            text("none", x, HUD_ROW(2), C_DIM);
-        else
-            bar(x, HUD_ROW(2), HUD_R - x > 40 ? 40 : (uint8_t)(HUD_R - x), st->shields, C_LTBLUE);
+    case HP_MODES:
+        draw_modes(st);
         break;
-    default:                             /* rockets loaded (+ in the hold), the status word */
-        if (rockets_left(&rk_ready, &rk_held)) {
-            p = buf;
-            memcpy(p, "Ammo ", 5);
-            p = fmt_uint(p + 5, rk_ready, 1);
-            if (rk_held) {
-                *p++ = ' ';
-                *p++ = '+';
-                p = fmt_uint(p, rk_held, 1);
-            }
-            *p = '\0';
-            text(buf, HUD_COL, HUD_ROW(3), rk_ready ? C_GREY : rk_held ? C_YELLOW : C_ORANGE);
-        }
+    case HP_ENERGY:                      /* the capacitor: a battery */
+        gfx_SetColor(C_GREY);
+        gfx_FillRectangle(BATT_X + 3, GAUGE_B - BATT_H - 2, GAUGE_W - 6, 3);
+        gauge(BATT_X, BATT_H, (uint8_t)(st->capacitor * (unsigned)(BATT_H - 4) / 100u), C_GREY,
+              st->capacitor < 20 ? C_RED : C_YELLOW);
+        break;
+    default:
         word = status_word(now, &wc);
-        text(word, HUD_R - (int)gfx_GetStringWidth(word), HUD_ROW(3), wc);
+        text(word, MID_X - (int)gfx_GetStringWidth(word) / 2, WORD_Y, wc);
         break;
     }
 }
@@ -1561,7 +1685,8 @@ static void draw_hud(uint32_t now)
 static void update_hud(uint8_t b, const unsigned *sig, uint32_t now)
 {
     static const struct { uint8_t x, y, w, h; } box[HP_N] = {
-        {4, 1, 62, 47}, {72, 1, 195, 13}, {72, 14, 193, 9}, {72, 25, 193, 9}, {72, 36, 193, 9} };
+        {4, 1, 62, 47}, {MID_L, 3, MID_R - MID_L + 1, 36}, {SPEED_X - 3, 5, GAUGE_W + 3, 37},
+        {BATT_X, 5, GAUGE_W, 37}, {MODE_X, 3, 8, 43}, {MID_L, 40, MID_R - MID_L + 1, 8} };
     uint8_t i;
     for (i = 0; i < HP_N; i++) {
         if (hud_part[b][i] == sig[i])
@@ -1869,11 +1994,10 @@ static void hud_signature(unsigned *sig, uint32_t now)
     h = 0x5A17u;
     HUD_MIX_FROM(weapon_sel, target_id);
     sig[HP_WEAPONS] = h;
-    word = status_word(now, &i);                /* (with the ammunition) */
+    h = 0x5A17u;
+    word = status_word(now, &i);
     HUD_MIX((unsigned)word);
     HUD_MIX(i);
-    HUD_MIX(st->flags2 & STF2_MODE);            /* (multi-target: one buffer for all) */
-    HUD_MIX(st->multi ? extra_locks() + 1 : 0);
     sig[HP_STATUS] = h;
     h = 0x5A17u;
     HUD_MIX_FROM(speed, capacitor);
@@ -1881,8 +2005,13 @@ static void hud_signature(unsigned *sig, uint32_t now)
     sig[HP_SPEED] = h;
     h = 0x5A17u;
     HUD_MIX(st->capacitor);
-    HUD_MIX(st->shields);
     sig[HP_ENERGY] = h;
+    h = 0x5A17u;
+    HUD_MIX(st->flags2 & (STF2_MODE | STF2_ENGAGED | STF2_CLOAKED | STF2_CLOAK_WAIT));
+    HUD_MIX(st->orders);
+    HUD_MIX(st->shield[0] == SHIELDS_NONE);
+    HUD_MIX(st->multi ? (st->target_id != 0) + extra_locks() + 1 : 0);
+    sig[HP_MODES] = h;
 #undef HUD_MIX_FROM
 #undef HUD_MIX
 }
@@ -3961,6 +4090,7 @@ void render_set_palette(uint8_t first, uint8_t count, const uint8_t *rgb)
     unsigned i;
     for (i = 0; i < count && first + i < 256u; i++, rgb += 3)
         gfx_palette[first + i] = gfx_RGBTo1555(rgb[0], rgb[1], rgb[2]);
+    tint_palette();
 }
 
 void render_servers(const char servers[][SAVE_SERVER_MAX + 1], uint8_t n, uint8_t sel,

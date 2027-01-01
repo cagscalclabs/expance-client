@@ -227,7 +227,7 @@ DECODER dec_status(reader_t *r, msg_status_t *m)
         w->ammo = rd_u8(r);
         w->ready = clamp100(rd_u8(r));
         w->reserve = rd_u16(r);
-        if (w->section >= NSECT || w->state > WS_OVERHEATED)
+        if (w->section >= NSECT || w->state > WS_SCRAMBLED)
             return PROTO_MALFORMED;
     }
     m->target_id = rd_u16(r);
@@ -254,6 +254,7 @@ DECODER dec_status(reader_t *r, msg_status_t *m)
     m->multi = rd_u8(r);
     for (i = 0; i < EXTRA_MAX; i++)
         m->extra[i] = rd_u16(r);
+    m->orders = rd_u8(r);
     if (r->bad)
         return PROTO_MALFORMED;
     if (m->weapon_sel != 0xFF && m->weapon_sel >= m->nweapons)

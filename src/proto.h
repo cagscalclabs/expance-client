@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        40
+#define PROTO_MINOR        41
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -211,8 +211,10 @@
 /* weapon states */
 #define WS_OK              0
 #define WS_DAMAGED         1
-#define WS_OFFLINE         2
+#define WS_OFFLINE         2   /* knocked out */
 #define WS_OVERHEATED      3
+#define WS_OFF             4   /* switched off by the pilot (1.41) */
+#define WS_SCRAMBLED       5   /* back in some seconds (1.41) */
 
 /* EVENT kinds */
 #define EV_HIT             1
@@ -411,7 +413,10 @@ typedef struct {
     uint8_t        gas;                       /* % of the tank | GAS_INTAKE; GAS_NONE (1.26) */
     uint8_t        multi;          /* multi-target on: ships it can lock; 0: off (1.32) */
     uint16_t       extra[EXTRA_MAX];          /* ... those locked besides target_id; 0: none */
+    uint8_t        orders;         /* ORDER_* (1.41) */
 } msg_status_t;
+#define ORDER_FACE  0x01           /* shields kept toward the locked ships, not shared equally */
+#define ORDER_PD    0x02           /* point defense on */
 #define PATROL_NONE 0xFF
 #define GRAV_YELLOW 66             /* grav from here: yellow line, ... */
 #define GRAV_RED    90             /* ... red, and the HUD's "Gravity!" */
