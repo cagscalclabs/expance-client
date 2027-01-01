@@ -303,7 +303,7 @@
 #define PROTO_TEXT_MAX     96
 
 /* catalog limits kept by the client */
-#define MAX_PARTS          40
+#define MAX_PARTS          48
 #define MAX_FRAMES         6
 #define MAX_TEMPLATES      6
 #define PART_NAME_MAX      16
@@ -419,7 +419,7 @@ typedef struct {
 #define ORDER_PD    0x02           /* point defense on */
 #define PATROL_NONE 0xFF
 #define GRAV_YELLOW 66             /* grav from here: yellow line, ... */
-#define GRAV_RED    90             /* ... red, and the HUD's "Gravity!" */
+#define GRAV_RED    90             /* ... red, and the HUD's icon flashes */
 
 typedef struct {
     uint8_t  kind;
