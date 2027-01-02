@@ -239,11 +239,12 @@ int main(int argc, char **argv)
             }
         } else if (m.type == MSG_SYSTEMS) {
             systems++;
-            printf("SYSTEMS flags 0x%02x: %u row(s), plates %u/%u/%u/%u, hull alloy %u "
+            printf("SYSTEMS flags 0x%02x: %u row(s), plates %u/%u/%u/%u/%u/%u, hull alloy %u "
                    "(rebuild %u plates, %u s), job %u/0x%02x (%u s) +%u queued, "
                    "kits %u (%u plates, mask 0x%02x), slots %u (first %u, %u s), \"%s\"\n",
                    m.u.systems.flags, m.u.systems.count, m.u.systems.plates[0],
                    m.u.systems.plates[1], m.u.systems.plates[2], m.u.systems.plates[3],
+                   m.u.systems.plates[4], m.u.systems.plates[5],
                    m.u.systems.hull_alloy,
                    m.u.systems.hull_plates, m.u.systems.hull_build_s, m.u.systems.job,
                    m.u.systems.job_section, m.u.systems.job_left, m.u.systems.queued,

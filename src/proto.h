@@ -14,7 +14,7 @@
 /* ---- transport / framing ------------------------------------------- */
 /* X.Y: X = formal release, Y = revision. Pre-release: exact match only. */
 #define PROTO_MAJOR        1
-#define PROTO_MINOR        41
+#define PROTO_MINOR        42
 #define PROTO_PORT         7470
 #define PROTO_HDR_LEN      2      /* u16 length */
 #define PROTO_MAX_LEN      1024   /* max value of the length field */
@@ -651,7 +651,9 @@ typedef struct {
 #define ALLOY_TITANIUM   1
 #define ALLOY_DURASTEEL  2
 #define ALLOY_ELECTRUM   3      /* (1.29) */
-#define ALLOY_COUNT      4
+#define ALLOY_NEUTRONIUM 4      /* (1.42) */
+#define ALLOY_VOIDSTEEL  5      /* (1.42) */
+#define ALLOY_COUNT      6
 
 typedef struct {
     uint8_t  section, slot, part, alloy, health;
@@ -661,7 +663,7 @@ typedef struct {
 
 typedef struct {
     uint8_t       flags;
-    uint16_t      plates[ALLOY_COUNT];   /* steel, titanium, durasteel, electrum in the hold */
+    uint16_t      plates[ALLOY_COUNT];   /* steel..voidsteel plates in the hold */
     uint8_t       job, job_section, job_slot, job_alloy;     /* (hardpoints: slot_jobs) */
     uint16_t      job_left;              /* s */
     uint8_t       hull;                  /* % */

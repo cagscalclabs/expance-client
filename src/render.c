@@ -3746,9 +3746,9 @@ void render_panel(uint8_t sel, const char *typing, uint32_t now)
 #define SYS_ROW_Y      58
 #define SYS_ROW_H      12
 
-static const char *const alloy_names[ALLOY_COUNT] = {"Steel", "Titanium", "Durasteel", "Electrum"};
-static const char *const alloy_short[ALLOY_COUNT] = {"Steel", "Ti", "Dura", "Elec"};   /* the plates line: 40 columns */
-static const uint8_t alloy_colors[ALLOY_COUNT] = {C_GREY, C_CYAN, C_PURPLE, C_YELLOW};
+static const char *const alloy_names[ALLOY_COUNT] = {"Steel", "Titanium", "Durasteel", "Electrum", "Neutronium", "Voidsteel"};
+static const char *const alloy_short[ALLOY_COUNT] = {"St", "Ti", "Du", "El", "Ne", "Vd"};   /* the plates line: 40 columns */
+static const uint8_t alloy_colors[ALLOY_COUNT] = {C_GREY, C_CYAN, C_PURPLE, C_YELLOW, C_LTBLUE, C_PINK};
 
 /* "Fore Pulse laser" or "Hull": what a (section, slot) row is. */
 static char *sys_what(char *p, uint8_t section, uint8_t part)
@@ -3836,7 +3836,7 @@ void render_systems(uint8_t sel, uint8_t alloy, uint32_t now)
     text(buf, 4, 31, sy->job ? C_YELLOW : C_DIM);
 
     text("Part", 4, 46, C_DIM);
-    text("Alloy", 180, 46, C_DIM);
+    text("Alloy", 172, 46, C_DIM);
     text("Health", 316 - (int)gfx_GetStringWidth("Health"), 46, C_DIM);
     n = (uint8_t)(sy->count + 1);
     first = sel >= SYS_ROWS_SHOWN ? (uint8_t)(sel - SYS_ROWS_SHOWN + 1) : 0;
@@ -3869,7 +3869,7 @@ void render_systems(uint8_t sel, uint8_t alloy, uint32_t now)
             *p++ = '*';
         *p = '\0';
         text(buf, 4, y, offline ? (i == sel ? C_RED : C_DIM) : (i == sel ? C_WHITE : C_GREY));
-        text(alloy_names[al], 180, y, alloy_colors[al]);
+        text(alloy_names[al], 172, y, alloy_colors[al]);
         bar(236, y, 40, hp, supply_color(hp));
         p = fmt_uint(buf, hp, 1);
         *p++ = '%';

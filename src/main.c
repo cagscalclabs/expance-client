@@ -1464,6 +1464,16 @@ static void update_panel(uint32_t now)
                 }
                 if (t != pn->tab) {
                     panel_sel = 0;
+                    /* Update the tab and clear rows immediately so the tab
+                     * header reflects the change at once, even on a slow link.
+                     * The server's answer will fill in the real content. */
+                    world.ui.tab = t;
+                    world.ui.nrows = 0;
+                    world.ui.total = 0;
+                    world.ui.first = 0;
+                    world.ui.detail[0] = '\0';
+                    world.ui.note[0] = '\0';
+                    panel_dirty = true;
                     send_panel(PK_TAB, t, NULL);
                 }
             }
