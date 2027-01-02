@@ -968,6 +968,8 @@ static void update_play(uint32_t now)
         send_action(ACT_SHIELDS_FACE);
     if (input_pressed(4, kb_DecPnt))     /* lasers against incoming rounds */
         send_action(ACT_POINT_DEFENSE);
+    if (input_pressed(2, kb_Recip))      /* x^-1: quick-toggle cloak */
+        send_action(ACT_CLOAK);
     if (input_pressed(3, kb_1))          /* combat modes (kept; used while engaged) */
         send_action(ACT_MODE_ATK_Z80);
     if (input_pressed(4, kb_2))
